@@ -1,0 +1,406 @@
+# Adapted from dreck's src/dreck/cli.py, adapted from doppel's src/doppel/cli.py, adapted from dryer, https://github.com/unclebob/dryer/blob/66ff6d21a42c04afcad89c78a80066176d1294b0/src/dryer/cli.py (0BSD).
+"""Command line: `kleks [options] path ...`."""
+
+from __future__ import annotations
+
+import signal
+import sys
+import time
+from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
+
+from kleks import runner
+from kleks.changed import ChangedLines, GitStatusError, changed_files, changed_lines
+from kleks.copy import copy_of, forget, update
+from kleks.discover import (
+    BUILD_OUTPUT,
+    CONFIGURATION,
+    OUTSIDE,
+    TEST_CODE,
+    TOOL,
+    PathError,
+    changed_out,
+    named,
+    output,
+    select,
+    specs,
+)
+from kleks.lock import Held, Lock, hold
+from kleks.model import Mutant
+from kleks.mutant import DID_NOT_COMPILE, KILLED, SURVIVED, TIMED_OUT, attempt
+from kleks.paths import display_path
+from kleks.report import line
+from kleks.scan import NOT_UTF8, PARSE_ERRORS, UNREADABLE, scan
+from kleks.treesitter import ParserUnavailable
+
+HELP = """\
+Usage: kleks --build-command <command> --test-command <command>
+             --timeout <seconds> path ...
+       kleks --list path ...
+       kleks --forget
+
+Make one small change at a time (a mutant) to the functions under the paths
+given, and report the mutants the tests did not catch. Each mutant is
+written into a copy of the current directory kept under the user's cache
+folder, then built and tested there; the project is never written. One line
+per mutant that was not killed, as each ends:
+
+  survived         app/orders/Orders.src:12:9  >= to >  total
+
+With --list, print every mutant that would be made and run nothing. With
+--forget, delete the copy of the current directory.
+
+Languages: {languages}.
+
+Options:
+  -h, --help                  Print this help and exit.
+  --list                      Print every mutant, then the count on standard
+                              error, and start no command.
+  --build-command <command>   Compiles the code and its tests and runs none.
+                              Run through a shell in the copy, before the
+                              tests, for the baseline and every mutant.
+  --test-command <command>    Runs the tests, every time it is called. Run
+                              through a shell in the copy.
+  --timeout <seconds>         The longest one mutant's build and tests may
+                              take together.
+  --forget                    Delete the copy of the current directory, to
+                              free its disk or start again from nothing.
+                              Refused while a run holds it. Takes no path.
+  --build-output <name>       A further folder name that holds only build
+                              output, such as `target`: no mutant is made
+                              under it and the copy leaves it out. Once per
+                              name.
+  --changed                   Mutate only the files git reports as added,
+                              modified or untracked, among those the paths
+                              select. A changed test file or build
+                              configuration the walk leaves out is named.
+  --changed-functions         Mutate only the functions holding a line
+                              changed since the last commit (git diff
+                              HEAD, staged or not), and every function of
+                              an untracked file, among the files the paths
+                              select. Nothing once the change is committed.
+
+Arguments:
+  path        File or folder to mutate, inside the current directory. At
+              least one is needed. With --changed or --changed-functions,
+              git is asked in each named folder, or a named file's folder.
+
+Exit codes:
+  0  the run finished, whether or not mutants survived
+  1  a bad or missing option, no path, a path that does not exist or lies
+     outside the current directory, a language's parser that cannot be
+     loaded (its first download needs the network), a build or test
+     command that fails before any mutant or after the last one, a copy
+     another run holds, or git failing for --changed or --changed-functions
+     (outside a git repository, for one)
+  128 + the signal number: stopped by an interrupt or a termination signal,
+     after stopping the command it was running
+"""
+
+
+def help_text() -> str:
+    languages = ", ".join(f"{spec.name} ({' '.join(sorted(spec.extensions))})" for spec in specs())
+    return HELP.format(languages=languages)
+
+
+@dataclass
+class Options:
+    paths: list[str] = field(default_factory=list)
+    help: bool = False
+    list: bool = False
+    forget: bool = False
+    changed: bool = False
+    changed_functions: bool = False
+    build: str | None = None
+    test: str | None = None
+    timeout: float | None = None
+    outputs: frozenset[str] = frozenset()
+
+
+def parse(args: list[str]) -> Options:
+    if any(arg in {"-h", "--help"} for arg in args):
+        return Options(help=True)
+    options = Options()
+    rest = iter(args)
+    for arg in rest:
+        if arg == "--list":
+            options.list = True
+        elif arg == "--forget":
+            options.forget = True
+        elif arg == "--changed":
+            options.changed = True
+        elif arg == "--changed-functions":
+            options.changed_functions = True
+        elif arg == "--build-command":
+            options.build = _value(rest, arg, "a command")
+        elif arg == "--test-command":
+            options.test = _value(rest, arg, "a command")
+        elif arg == "--timeout":
+            options.timeout = _seconds(_value(rest, arg, "a number of seconds"))
+        elif arg == "--build-output":
+            options.outputs |= {_name(_value(rest, arg, "a folder name"))}
+        elif arg.startswith("-"):
+            raise ValueError(f"Unknown option: {arg}")
+        else:
+            options.paths.append(arg)
+    return options
+
+
+def _value(rest, option: str, what: str) -> str:
+    value = next(rest, None)
+    if value is None:
+        raise ValueError(f"{option} needs {what}")
+    return value
+
+
+def _seconds(value: str) -> float:
+    try:
+        seconds = float(value)
+    except ValueError:
+        seconds = 0
+    if not seconds > 0:
+        raise ValueError(f"--timeout needs a number of seconds above 0, not {value}")
+    return seconds
+
+
+def _name(value: str) -> str:
+    if not value or "/" in value or value in {".", ".."}:
+        raise ValueError(f"--build-output needs a folder name, not a path: {value}")
+    return value
+
+
+_REQUIRED = {"build": "--build-command", "test": "--test-command", "timeout": "--timeout"}
+
+
+def run(argv: list[str] | None = None) -> int:
+    started = time.perf_counter()
+    try:
+        options = parse(list(sys.argv[1:] if argv is None else argv))
+    except ValueError as exc:
+        print(f"{exc}\n\n{help_text()}", file=sys.stderr, end="")
+        return 1
+    if options.help:
+        print(help_text(), end="")
+        return 0
+    if options.forget:
+        return _forget(options)
+    missing = [option for name, option in _REQUIRED.items() if getattr(options, name) is None]
+    if missing and not options.list:
+        print(
+            f"kleks: a run needs --build-command, --test-command and --timeout; missing: {', '.join(missing)}",
+            file=sys.stderr,
+        )
+        return 1
+    root = Path.cwd()
+    try:
+        paths = named(root, options.paths)
+    except PathError as exc:
+        print(f"kleks: {exc}", file=sys.stderr)
+        return 1
+    files, named_out = select(root, paths, options.outputs)
+    changes = None
+    if options.changed or options.changed_functions:
+        try:
+            changes = _changes(paths, options)
+        except GitStatusError as exc:
+            option = "--changed-functions" if options.changed_functions else "--changed"
+            print(f"kleks: {option} needs git: {exc}", file=sys.stderr)
+            return 1
+        named_out += changed_out(root, paths, set(changes), files, named_out, options.outputs)
+        files = [path for path in files if path in changes]
+    for path, reason in named_out:
+        print(f"kleks: {path} {reason}; left out", file=sys.stderr)
+    try:
+        mutants, read_out = scan(files, root)
+    except ParserUnavailable as exc:
+        print(f"kleks: {exc}", file=sys.stderr)
+        return 1
+    if changes is not None:
+        mutants = _touched(mutants, root, changes)
+    for path, reason in read_out:
+        print(f"kleks: {path} {reason}; left out", file=sys.stderr)
+    code = 0
+    # With --changed-functions, a file whose changed lines hold no mutant is not counted.
+    read = len({mutant.path for mutant in mutants}) if options.changed_functions else len(files) - len(read_out)
+    count = [_plural(read, "file"), _plural(len(mutants), "mutant")]
+    left_out = named_out + read_out
+    after: list[str] = []
+    if not mutants:
+        print("kleks: no mutant selected", file=sys.stderr)
+    elif options.list:
+        for mutant in mutants:
+            print(line(mutant), flush=True)
+    else:
+        try:
+            with runner.stopping():
+                ran = _locked(root, mutants, options)
+        except runner.Stopped as stop:
+            return _stopped_by(stop, "and so is the command it was running")
+        if ran is None:
+            return 1
+        tally, changed, trusted = ran
+        count += tally
+        if changed:
+            their = "its" if changed == 1 else "their"
+            after.append(f"{_plural(changed, 'mutant')} left out as {their} file changed")
+        code = 0 if trusted else 1
+    print(_summary(count, left_out, after, started), file=sys.stderr)
+    return code
+
+
+def _changes(paths: list[Path], options: Options) -> ChangedLines:
+    """What git reports as changed in each repository holding a named path; every line of a file for `--changed`.
+
+    Git is asked in each named folder, or a named file's folder; folders of one repository give the same answer.
+    """
+
+    changes: ChangedLines = {}
+    for folder in {path if path.is_dir() else path.parent for path in paths}:
+        found = changed_lines(folder) if options.changed_functions else dict.fromkeys(changed_files(folder))
+        for path, lines in found.items():
+            changes.setdefault(path, lines)
+    return changes
+
+
+def _touched(mutants: list[Mutant], root: Path, changes: ChangedLines) -> list[Mutant]:
+    """The mutants whose function holds a changed line."""
+
+    by_file = {display_path(path, root): lines for path, lines in changes.items()}
+    return [
+        mutant
+        for mutant in mutants
+        if (lines := by_file.get(mutant.path, set())) is None
+        or any(mutant.site.function.start_line <= number <= mutant.site.function.end_line for number in lines)
+    ]
+
+
+def _forget(options: Options) -> int:
+    if options != Options(forget=True):
+        print("kleks: --forget takes no path and no other option; it deletes the copy of the current directory", file=sys.stderr)
+        return 1
+    copy = copy_of(Path.cwd())
+    try:
+        with runner.stopping():
+            found = forget(copy, _stopped)
+    except runner.Stopped as stop:
+        return _stopped_by(stop, "and the copy may be left partly deleted; the next run copies what is missing")
+    except Held as held:
+        _refused(held)
+        return 1
+    print(f"kleks: deleted the copy {copy}" if found else "kleks: this folder has no copy", file=sys.stderr)
+    return 0
+
+
+def _stopped_by(stop: runner.Stopped, then: str) -> int:
+    print(f"kleks: stopped by {signal.Signals(stop.number).name}, {then}", file=sys.stderr)
+    return 128 + stop.number
+
+
+def _locked(root: Path, mutants: list[Mutant], options: Options) -> tuple[list[str], int, bool] | None:
+    copy = copy_of(root)
+    try:
+        with hold(copy, _stopped) as lock:
+            return _mutate(root, copy, lock, mutants, options)
+    except Held as held:
+        _refused(held)
+        return None
+
+
+def _refused(held: Held) -> None:
+    print(f"kleks: another run holds the copy of this folder ({held}); wait for it to end", file=sys.stderr)
+
+
+def _stopped(group: int) -> None:
+    print(f"kleks: stopped process group {group}, which a run cut off left running in the copy", file=sys.stderr)
+
+
+def _mutate(root: Path, copy: Path, lock: Lock, mutants: list[Mutant], options: Options) -> tuple[list[str], int, bool] | None:
+    """Run each mutant in the copy, printing those not killed.
+
+    The summary's counts, the number of mutants whose file changed and whether
+    the closing baseline passed; None when the opening one fails.
+    """
+
+    run = partial(runner.run, record=lock.record)
+    for path in update(root, copy, lambda relative: output(relative, options.outputs)):
+        print(f"kleks: {path} cannot be read; left out of the copy", file=sys.stderr)
+    if not _baseline(run, root, copy, options, "before any mutant"):
+        return None
+    statuses = {DID_NOT_COMPILE: 0, KILLED: 0, TIMED_OUT: 0, SURVIVED: 0}
+    longest = 0.0
+    changed: list[Mutant] = []
+    for mutant in mutants:
+        outcome = attempt(mutant, copy, options.build, options.test, options.timeout, run)
+        if outcome is None:
+            if mutant.path not in {other.path for other in changed}:
+                print(f"kleks: {mutant.path} changed since it was read; its mutants are left out", file=sys.stderr)
+            changed.append(mutant)
+            continue
+        statuses[outcome.status] += 1
+        longest = max(longest, outcome.seconds)
+        if outcome.status != KILLED:
+            print(f"{outcome.status:<{len(DID_NOT_COMPILE)}}  {line(mutant)}", flush=True)
+    tally = [f"{number} {status}" for status, number in statuses.items()]
+    tally.append(f"longest {longest:.2f}s")
+    # Also rebuilds the original, so the copy's binaries are the project's.
+    trusted = _baseline(run, root, copy, options, "after the last mutant")
+    if not trusted:
+        print(
+            "kleks: a mutant stopped midway may have damaged the copy's build output, so the counts of "
+            "killed and did not compile are not to be trusted; the lines printed stand",
+            file=sys.stderr,
+        )
+    return tally, len(changed), trusted
+
+
+def _baseline(run: runner.Run, root: Path, copy: Path, options: Options, when: str) -> bool:
+    for name, command in (("build", options.build), ("test", options.test)):
+        result = run(command, copy)
+        if result.code != 0:
+            print(f"kleks: the {name} command failed {when}, exit code {result.code}; its last lines:", file=sys.stderr)
+            print(_tail(result.output, copy, root), file=sys.stderr)
+            return False
+    return True
+
+
+# The lines a failed baseline shows; the build tool's own summary is at the end.
+TAIL = 20
+
+
+def _tail(output: str, copy: Path, root: Path) -> str:
+    """Its last lines, with the copy's paths made the project's: an edit made in the copy is lost at the next run."""
+
+    tail = "\n".join(output.rstrip("\n").splitlines()[-TAIL:])
+    for path in {str(copy.resolve()), str(copy)}:
+        tail = tail.replace(path, str(root))
+    return tail
+
+
+_CAUSES = {
+    TEST_CODE: "test code",
+    BUILD_OUTPUT: "build output",
+    TOOL: "in a tool's folder",
+    CONFIGURATION: "build configuration",
+    PARSE_ERRORS: "with parse errors",
+    NOT_UTF8: "not UTF-8",
+    UNREADABLE: "unreadable",
+    OUTSIDE: "outside the current directory",
+}
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def _summary(parts: list[str], left_out: list[tuple[str, str]], after: list[str], started: float) -> str:
+    reasons = [reason for _, reason in left_out]
+    causes = [f"{reasons.count(reason)} {label}" for reason, label in _CAUSES.items() if reason in reasons]
+    if causes:
+        parts.append("left out: " + ", ".join(causes))
+    parts += after
+    return f"kleks: {', '.join(parts)}, {time.perf_counter() - started:.2f}s"
+
+
+def main(argv: list[str] | None = None) -> None:
+    sys.exit(run(argv))

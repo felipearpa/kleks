@@ -1,0 +1,389 @@
+# kleks
+
+kleks tells whether the tests of a project would notice a wrong change. It makes one small change at a time (a mutant) to the functions it is pointed at, such as `>=` to `>`, runs the tests, and reports the mutants the tests did not catch, each with its location, the change and the function, so the line can be opened and a missing test written. It reads F# (`.fs`, `.fsx`), Kotlin (`.kt`) and Swift (`.swift`); `kleks --help` lists the languages it knows.
+
+Coverage says a line ran during the tests, not that a test checks what it computes: a function can be fully covered and still pass every test after `>` becomes `>=`. A mutant the tests miss shows such a line.
+
+It never writes in the project: each mutant is built and tested in a copy of the current directory that kleks keeps under the user's cache folder, so the project's files, build output and `git status` stay as they were, and others can work in it while kleks runs.
+
+## Install
+
+To work on kleks, from a clone:
+
+```bash
+uv sync
+```
+
+The first run in each language downloads that language's parser, so it needs network.
+
+## Listing the mutants
+
+```bash
+uv run kleks --list path ...
+```
+
+Prints one line per mutant that would be made under the paths given, then a summary on standard error, and starts no command. Given `shop/src/main/kotlin/Orders.kt`:
+
+```kotlin
+package shop
+
+class Orders(private val prices: List<Int>) {
+    val count = prices.size + 0
+
+    fun total(discount: Int): Int {
+        val sum = prices.sum()
+        return if (sum >= 100) sum - discount else sum
+    }
+
+    fun label(): String = if (count == 1) "item" else "items"
+}
+```
+
+`uv run kleks --list shop` prints:
+
+```
+shop/src/main/kotlin/Orders.kt:8:24  >= to >  total
+shop/src/main/kotlin/Orders.kt:8:36  - to +  total
+shop/src/main/kotlin/Orders.kt:11:37  == to !=  label
+shop/src/main/kotlin/Orders.kt:11:40  1 to 0  label
+```
+
+and on standard error:
+
+```
+kleks: 1 file, 4 mutants, 0.02s
+```
+
+Each line holds:
+
+- the location, `file:line:column`: the file relative to the current directory, the line, and the column as an editor counts it, from 1 and in characters, so it points at the operator or literal changed;
+- the change: `>= to >`, or `delete !` when the operator is removed;
+- the name of the function the mutant is in, last because some languages allow spaces in it. It is the function's own name, without its class.
+
+Lines follow the files by path, then the place in the file. The `+ 0` of `count` gives no line: it lies in a property initializer, which no mutant changes (see [Code no mutant changes](#code-no-mutant-changes)).
+
+The summary counts the files read and the mutants, then the files left out by cause (`left out: 1 test code, 1 build output, 1 build configuration, 1 with parse errors, 1 not UTF-8, 1 outside the current directory`) when there are any, and the time. When there is no mutant, a line on standard error says `kleks: no mutant selected` before it.
+
+### Choosing the files
+
+Every argument is a file or folder that must exist and lie inside the current directory. With no argument, an argument that does not exist or one outside the current directory (`..`), kleks prints the reason on standard error and exits 1:
+
+```
+kleks: name the files or folders to mutate, inside the current directory
+kleks: Orders does not exist
+kleks: .. lies outside the current directory; start kleks in a folder that holds it
+```
+
+A folder is walked, leaving out test code, build output and build configuration without a word. Every path is judged from the current directory, whether it is walked into or named, so the same rules hold however a path is given. Whether a folder holds test code is decided per language: a named folder is walked as it would be from its parent, leaving out the files of each language whose rule calls it test code. Build output is not: a folder any language calls build output is left out for every language, as [the copy](#the-copy) leaves it out, so a Swift file under a `build` folder, which Kotlin calls build output, is never mutated, and a package folder named `bin` or `obj` in a Kotlin or Swift project is neither mutated nor copied, so a build in the copy that needs it fails before any mutant. A path named as an argument and left out gets a line on standard error, and nothing under it is mutated; a named folder is called test code, build output, or build configuration, only when nothing under it is left and some file under it was:
+
+```
+kleks: core/src/test is test code; left out
+kleks: core/build lies in build output; left out
+kleks: core/build.gradle.kts is in no language kleks reads; left out
+kleks: Core/Package.swift is build configuration; left out
+```
+
+Kotlin leaves out:
+
+- test code: a folder right under `src` whose name contains `test` (`test`, `androidTest`, `commonTest`, `testFixtures`), and files ending `Test.kt`, `Tests.kt` or `Spec.kt`;
+- build output: a `build` or `.gradle` folder above `src`, and a `.kotlin` folder anywhere. A package folder called `build` inside `src` is code. The current directory's own name never counts, so kleks started inside a project called `build` reads it.
+
+F# leaves out:
+
+- test code: a folder named `test` or `tests`, or ending `.Test` or `.Tests`, at any depth;
+- build output: a `bin` or `obj` folder at any depth.
+
+Swift leaves out:
+
+- test code: a folder whose name ends `Tests` (`Tests`, `CoreTests`, `AppUITests`), and files ending `Tests.swift`, at any depth;
+- build configuration: the package manifest, `Package.swift`, at any depth, which no test checks. The copy still takes it, since the build needs it;
+- build output: a `.build` or `DerivedData` folder at any depth. `Pods` and `Carthage` hold dependencies a build needs, so they are copied, and walked too: name the package's or module's folder, not a folder above them.
+
+Every language leaves out `.git`, `.hg`, `.svn`, `.idea` and `.vscode`, and a folder that is or holds kleks's cache folder, which the copy leaves out too; named, such a path reads `kleks: .git lies in a tool's folder; left out`. `--build-output <name>` names a further folder that holds only build output, such as the `target` folder a coverage command writes; it is left out wherever it lies, as `bin` is, and the option is given once per name.
+
+A file is also left out, with a line on standard error, when it cannot be read, when it is not UTF-8 (`kleks: <file> is not UTF-8; left out`), or when the parser reports errors in it (`kleks: <file> has parse errors; left out`): with the structure around an error lost, a mutant could be the wrong operator or sit in the wrong function. Such a file compiles; the parser is behind the language.
+
+Every file mutated lies inside the current directory. A file the walk reaches through a link that leads outside it is left out and named (`kleks: <file> lies outside the current directory; left out`). A linked file is judged by its own path and by its target's: it is mutated, as its target, only when neither is test code, build output or outside the current directory, and otherwise left out as any such file is (named on standard error when it is named as an argument). The walk does not follow a linked folder.
+
+### Mutating only what changed
+
+Two options keep, among the files the paths select, only what git reports as changed, so a run after an edit tests the edit and not the whole module:
+
+- `--changed` keeps the files git reports as added, modified or untracked, staged or not. Every function of such a file is mutated.
+- `--changed-functions` keeps the functions holding a line changed since the last commit (`git diff HEAD`, staged or not), and every function of an untracked file. A deleted line counts as a change to the line above it. A change outside every function, such as an import, selects nothing. Once the change is committed it selects nothing: run kleks before committing. The summary counts only the files left with a mutant.
+
+Git is asked in each named folder, or a named file's folder, so the paths still decide which module is mutated: a change outside them selects nothing. Outside a git repository, either option prints git's reason and exits 1 (`kleks: --changed-functions needs git: fatal: not a git repository …`), and so does a machine without git (`kleks: --changed needs git: git is not installed`).
+
+A changed file the walk leaves out as test code or build configuration is named on standard error and counted in the summary, so an edit to a test is not dropped without a word. Changed build output is not named, since a build changes it:
+
+```
+kleks: core/src/test/java/com/felipearpa/tyche/core/type/EmailTest.kt is test code; left out
+```
+
+After one line of `ofKickoffGroup` in tyche's `RankMovement.kt` is edited, `kleks --changed-functions core --list` in `Android/` prints that function's mutants only, not the other 12 of `core`:
+
+```
+core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.kt:56:32  == to !=  ofKickoffGroup
+core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.kt:56:40  || to &&  ofKickoffGroup
+core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.kt:56:52  == to !=  ofKickoffGroup
+```
+
+A run with the same selection and the commands of [Android](#android) builds and tests those 3 mutants only, in 12 seconds with the copy warm (`kleks: 1 file, 3 mutants, 3 did not compile, 0 killed, 0 timed out, 0 survived, longest 1.12s, 11.69s`).
+
+On a tree with nothing changed under the paths, kleks says `kleks: no mutant selected` and exits 0, and a run starts no command.
+
+## Running the mutants
+
+```bash
+uv run kleks --build-command "<command>" --test-command "<command>" --timeout <seconds> path ...
+```
+
+All three options are required for a run; `--list` needs none. Without one, kleks names what is missing on standard error and exits 1:
+
+```
+kleks: a run needs --build-command, --test-command and --timeout; missing: --timeout
+```
+
+- `--build-command` compiles the code and its tests and runs none. When it fails for a mutant, no test runs for it and the mutant is counted as `did not compile`, not as killed: a test that does not compile is no test that caught the mutant.
+- `--test-command` runs the tests, and must run them every time it is called: a build tool that finds its test task up to date runs no test, and every mutant would survive. The command is the same for every mutant, so give the commands of the one module the paths belong to (see [Android](#android)).
+- `--timeout` is the longest, in seconds, one mutant's build and tests may take together. A mutant that takes longer is stopped, with every process its command started in the command's process group, and reported as `timed out`. The summary prints the longest mutant, which is what to set the limit from.
+- `--build-output <name>`, optional and given once per name, names a further build-output folder, which the copy neither takes from the project nor touches (see [The copy](#the-copy)) and in which no mutant is made.
+
+Both commands run through a shell, in the root of the copy, each in a process group of its own. kleks kills a command's whole group only when the time limit passes or kleks is stopped (see [Stopping a run](#stopping-a-run)). A command that ends on its own keeps what it left running: the processes a build tool leaves behind on purpose, such as Gradle's daemons, which leave the group, or .NET's shared compiler server `VBCSCompiler`, which stays in it and serves the builds of whoever works in the project too, outlive the run as they outlive any build. kleks never runs a build tool's own stop command (`gradlew --stop`, `dotnet build-server shutdown`), which would stop those builds. A run:
+
+1. reads and parses the selected files in the project, as `--list` does;
+2. brings the copy up to date with the project (see [The copy](#the-copy));
+3. runs the build command, then the test command, on the unmutated copy, with no time limit. When either fails, kleks prints its last 20 lines on standard error, with the copy's paths replaced by the project's, and exits 1:
+
+   ```
+   kleks: the test command failed before any mutant, exit code 1; its last lines:
+   ```
+4. for each mutant, one at a time: writes it into the copy's file, runs the build command and, when it passes, the test command, then writes the original bytes back. Before writing, the copy's whole file is compared with the bytes parsed; when the project changed in between, the file's mutants are left out with `kleks: <file> changed since it was read; its mutants are left out`;
+5. runs the build command and the test command once more on the unmutated copy, with no time limit (the closing baseline), which also leaves the copy's binaries those of the project. A mutant stopped at its time limit in the middle of a build can leave the build output damaged, and every later mutant would then read `did not compile` or killed. When the closing baseline fails, kleks prints the command's last lines, then says so, then the summary, and exits 1. The lines already printed stand, since damaged output fails a mutant and never passes one; the counts of killed and did not compile are not to be trusted:
+
+   ```
+   kleks: the build command failed after the last mutant, exit code 1; its last lines:
+   ...
+   kleks: a mutant stopped midway may have damaged the copy's build output, so the counts of killed and did not compile are not to be trusted; the lines printed stand
+   ```
+
+Standard output holds one line per mutant that was not killed, printed as each ends, so a run cut short still reports what it found:
+
+```
+survived         core/src/main/java/com/felipearpa/tyche/core/type/Email.kt:23:17  true to false  isValid
+survived         core/src/main/java/com/felipearpa/tyche/core/type/Email.kt:25:17  false to true  isValid
+did not compile  core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.kt:40:26  == to !=  ofTrendGroup
+```
+
+(from the run on tyche's `core` in [Android](#android); a mutant that passes the limit reads `timed out        <file>:<line>:<column>  <change>  <function>`)
+
+- `survived`: the build and the tests passed with the mutant. A test may be missing, or the mutant may behave as the original does.
+- `timed out`: the mutant's build and tests passed the time limit. The limit may be too short.
+- `did not compile`: the build command failed. Usually the compiler rejects the change; a build that fails for another reason, such as a lost network, shows here too.
+
+Killed mutants, those whose tests failed, are not printed. The summary on standard error counts them:
+
+```
+kleks: 12 files, 15 mutants, 7 did not compile, 6 killed, 0 timed out, 2 survived, longest 6.77s, 50.71s
+```
+
+then the files left out by cause (`left out: 1 test code`) and the mutants left out as their file changed (`2 mutants left out as their file changed`), when there are any, and the time of the whole run. With no mutant selected, kleks says `kleks: no mutant selected`, makes no copy and runs no command.
+
+### Stopping a run
+
+An interrupt (Ctrl-C) or a termination signal (`SIGTERM`, `SIGHUP`) stops the command kleks is running with its whole process group, puts the original bytes back in the copy (a signal that lands while a mutant or the original is being written waits until the write is done), and ends kleks with `kleks: stopped by SIGINT, and so is the command it was running` and exit code 128 plus the signal's number (130 for Ctrl-C). No summary is printed; the lines printed so far stand.
+
+A run killed outright (`kill -9`) cannot stop its command, which runs on in the copy until it ends: the build or test command finishes, or fails, as if kleks were still waiting for it, and the mutant stays in the copy's file. The next run in the folder stops it before it starts, `kleks: stopped process group 77949, which a run cut off left running in the copy`, then brings the copy up to date, which puts back the file the mutant was in. It stops every process still in that group, also once the command itself has ended: a .NET compiler server (`VBCSCompiler`) the killed command started stays in its group, so the next run stops it too, and the next .NET build starts another.
+
+### One run at a time
+
+A run holds a lock on its copy, so two runs in one folder never test each other's mutants. A second run, or `--forget`, started while one holds it prints which process holds it and exits 1:
+
+```
+kleks: another run holds the copy of this folder (process 79281, started 2026-11-26 09:49:08); wait for it to end
+```
+
+It means wait, not that anything is broken: runs on several modules of one folder go one after another. The lock is a file beside the copy (`<copy>.lock`), released by the system when the process ends, however it ends, so no run ever leaves it held. It also records the process group of the command running, which is how the next run finds a command a killed run left behind; kleks stops a recorded group only while it is still the one recorded, never a later process given the same number.
+
+### The copy
+
+The copy of a folder lies under the user's cache folder (`~/Library/Caches/kleks/` on a Mac, `$XDG_CACHE_HOME/kleks` or `~/.cache/kleks` elsewhere), at a path made from the folder's absolute path, so every run in the folder finds the same copy and its build output stays warm. It keeps the folder's own name. It holds every file of the folder, tracked by git or not (a build may read ignored files such as `local.properties`), except `.git`, the folders a language calls build output (for Kotlin, a `build` folder above `src`, `.gradle` and `.kotlin`; for F#, `bin` and `obj`; for Swift, `.build` and `DerivedData`) and the folders named with `--build-output`. Those folders are neither copied from the project nor touched in the copy, which keeps its own.
+
+The copy never reaches back into the project or into itself:
+
+- a folder that is or holds kleks's cache folder is not copied, so a run started in the home folder does not copy its own copies;
+- a link is copied as a link. A link whose target lies inside the project points to the same path inside the copy, so a build in the copy never writes into the project; a link to anything else is copied as it is;
+- a project file kleks cannot read, or a folder it cannot list, is left out of the copy, removed from it if an earlier run copied it, and named on standard error (`kleks: <path> cannot be read; left out of the copy`), and the run goes on: the baseline shows whether the build needs it.
+
+Before each run kleks brings the copy up to date, comparing each file's bytes:
+
+- a file that differs, or is new, is written, with the project's permissions (so `gradlew` stays executable) and the time of writing, so a build that decides by file time rebuilds it; a mutant an earlier run left in the copy is such a file;
+- a file that is the same is not touched, so the build sees only what changed;
+- a file or folder only the copy holds is removed, including what a build left outside its build output (`TestResults/`), which the build makes again.
+
+The first run in a folder copies it and builds from nothing, which is slow once and needs the network to fetch dependencies.
+
+### Forgetting the copy
+
+```bash
+kleks --forget
+```
+
+deletes the copy of the current directory, `kleks: deleted the copy <path>`, or says `kleks: this folder has no copy`; it takes no path and no other option. It takes the lock first, so it never deletes under a run, and stops a command a killed run left behind. It deletes only the copy: not the lock file beside it, not what a build tool keeps outside the copy (Gradle's and NuGet's caches in the home folder, Xcode's derived data unless the test command puts it inside the copy with `-derivedDataPath`), and not a build tool's daemons. The next run copies the folder again and builds from nothing. An interrupt during `--forget` can leave the copy partly deleted, and says so; the next run copies what is missing. Copies of folders that were moved or deleted are not found by `--forget`; delete them under the cache folder by hand.
+
+## For agents
+
+- Start kleks in the background and read its output when it ends: a shell call cut off after ten minutes kills the run, and only the lines printed until then are kept. Survivors print as each mutant ends, so a run cut short loses only the rest; the next run stops what the killed one left running and starts over.
+- `another run holds the copy` means another run is working in the same folder: wait for it to end and start again. Do not delete the lock or the copy.
+- `timed out` means the mutant ran past `--timeout`, most often because the limit is too short or the mutant made a loop endless. Set the limit from the longest mutant in the summary, with room to spare. Many `timed out` lines, or a closing baseline that fails, can mean a stopped build damaged the copy's build output: run `kleks --forget` and start again.
+- Forget a copy to free its disk once the work in the folder is done, or when the closing baseline keeps failing. It does not delete the build tool's own caches outside the copy, nor stop its daemons.
+- Each platform's commands follow one pattern: a build command that compiles the module and its tests and runs none, a test command that runs that module's tests without building, and a time limit with room above the longest mutant:
+
+  | | build command | test command | time limit |
+  |---|---|---|---|
+  | Android, in `Android/` | `./gradlew :core:compileDebugUnitTestKotlin` | `./gradlew :core:testDebugUnitTest --rerun` | 60 |
+  | F# backend, in `Amazon.Lambda/` | `dotnet build <project>/test/<project>.Test.fsproj --nologo -v q` | `dotnet test <project>/test/<project>.Test.fsproj --no-build --nologo -v q` | 120 |
+  | Swift package, in `iOS/` | `cd Core && xcodebuild build-for-testing -scheme Core -destination '<simulator>' -derivedDataPath "$PWD/DerivedData" -packageCachePath "$PWD/DerivedData/PackageCache" -quiet` | `cd Core && xcodebuild test-without-building -scheme Core -destination '<simulator>' -derivedDataPath "$PWD/DerivedData" -quiet` | 120 |
+
+  Each was proven on one tyche module, with the times in its section.
+- Read a survivor as a question, not a defect: would any test notice this change? Open the line, apply the change in your head, and either write the test that fails with it, or decide the change behaves as the original does (an equivalent mutant, such as `<` to `<=` where both sides are never equal) and leave it. A survivor in code no test was meant to reach, or one only another module's tests would catch, is a gap in the tests run, not in the code. kleks exits 0 either way: it is a diagnostic, never a gate.
+- Give each run the commands of the one module its paths belong to, from the platform's section below: [Android](#android), [the F# backend](#the-f-backend) and [a Swift package](#a-swift-package). Both commands must build or test that module only, and the test command must run the tests every time it is called.
+
+## Android
+
+Start kleks in the Gradle project's root folder, the one holding `gradlew` and `settings.gradle.kts`, name one module's folder or files, and give that module's commands:
+
+```bash
+cd Android
+kleks core \
+  --build-command "./gradlew :core:compileDebugUnitTestKotlin" \
+  --test-command "./gradlew :core:testDebugUnitTest --rerun" \
+  --timeout 60
+```
+
+- `compileDebugUnitTestKotlin` compiles the module's code and its unit tests and runs none, so a mutant the compiler rejects reads `did not compile`, and a mutant that breaks only the tests' compilation is not counted as killed.
+- `--rerun` makes Gradle run the test task even when it finds it up to date, which it does in a copy where nothing changed since the last run; without it, the baseline and every mutant the build accepts would run no test. It reruns that task only, not the compilation before it.
+- Narrow both to the module named, as `:core:` does, so a mutant runs only the tests that can notice it; a change across several modules is one run per module. A mutant that only another module's tests would catch is reported as a survivor.
+
+Measured on tyche's Android `core` module (12 source files, 5 test files, 19 tests), with Gradle 9.6 and JDK 17, on 2026-11-25, its dependencies already in Gradle's cache:
+
+| | time |
+|---|---|
+| first run on `RankMovement.kt`, making the copy and building it from nothing (8 mutants) | 37s |
+| build command, nothing changed | 3.2s |
+| test command, nothing changed (the 19 tests run) | 3.6s |
+| one mutant the build accepts: build, then tests | 1.3s, then 3.2s |
+| longest mutant of a run on all of `core` (15 mutants) | 6.8s |
+| run on all of `core` (15 mutants), copy warm | 51s |
+
+A time limit of 60 seconds leaves room for a mutant that recompiles more than one file. In the run on all of `core`, 7 of the 15 mutants did not compile, all in `RankMovement.kt`: `== null` to `!= null` and `||` to `&&` in a null check break the smart cast that follows, and the Kotlin compiler rejects each (`Argument type mismatch`). 6 were killed and 2 survived (`true`/`false` in `Email.isValid`, which no test calls).
+
+Stopping was checked on the same module, on 2026-11-26, with `Email.kt`'s 2 mutants: with `--timeout 0.8`, which falls during the build command, and with `--timeout 2.5`, which falls during the test command, both mutants print `timed out`, the closing baseline passes and the run exits 0. Killing the `gradlew` client stops the build the Gradle daemon runs for it, test JVMs included; no process is left in a group kleks started; what stays is the Gradle daemon and the Kotlin compile daemon it started, which leave the group, as after any Gradle build. After `kill -9` on kleks in the middle of a mutant's tests, the next run stopped the test command left running, put back the mutated file, and gave the same 15-mutant result. `./gradlew :core:testDebugUnitTest --rerun` run in the project while kleks ran on `core` passed its 19 tests, and kleks's result was unchanged; Gradle started a second daemon for it, as it does for any build started while its daemon is busy.
+
+## The F# backend
+
+Start kleks in the folder holding the solution, name one project's source folder or files, and give the commands of that project's test project, which builds the project it references:
+
+```bash
+cd Amazon.Lambda
+kleks Felipearpa.Type \
+  --build-command "dotnet build Felipearpa.Type/test/Felipearpa.Type.Test.fsproj --nologo -v q" \
+  --test-command "dotnet test Felipearpa.Type/test/Felipearpa.Type.Test.fsproj --no-build --nologo -v q" \
+  --timeout 120 \
+  --build-output target
+```
+
+- `dotnet build` on the test project compiles the project under test, the projects it references and the tests, and runs none. MSBuild decides what to compile by file time; kleks writes each changed file, each mutant and each original put back with the time of writing, so the build recompiles them and nothing else.
+- `--no-build` makes `dotnet test` run the tests the build command just built, without building again; `dotnet test` runs them every time it is called.
+- Naming the folder (`Felipearpa.Type`) walks its source and leaves its `test` folder out. A mutant in a project many others reference, such as `Felipearpa.Core`, is tested only by that project's tests; one only another project's tests would catch is reported as a survivor.
+- `--build-output target` keeps the `target` folder the coverage commands write out of the copy; `bin` and `obj` are left out without it.
+
+Measured on tyche's `Felipearpa.Type` (9 source files, 7 test files, 54 tests), with the .NET SDK 10.0.201, on 2026-11-26, its packages already in NuGet's cache:
+
+| | time |
+|---|---|
+| first run on `Validation.fs`, making the copy of `Amazon.Lambda` and building `Felipearpa.Type` from nothing (12 mutants) | 59s |
+| build command, nothing changed | 0.9s |
+| test command (the 54 tests run) | 1.5s |
+| one mutant: build, then tests | 2.7s, then 1.4s |
+| longest mutant of a run on all of `Felipearpa.Type` (19 mutants) | 5.1s |
+| run on all of `Felipearpa.Type` (19 mutants), copy warm | 87s |
+
+In the run on all of `Felipearpa.Type`, no mutant failed to compile, 11 were killed and 8 survived, all in `Validation.fs`: the comparisons of the active patterns `HasMoreCharsThan` and `NotRange` at their bounds, which no test reaches (applied by hand, `value.Length > length` to `>=` leaves the 54 tests passing), and `Less`, `LessOrEqual`, `Greater`, `GreaterOrEqual` and `Equal`, which no test calls.
+
+Bringing the copy up to date was checked on the same project: with nothing changed since the copy was last built, the baseline skips `CoreCompile` for both projects; after one line of `Email.fs` is edited, it compiles `Felipearpa.Type` and its test project and no other; after a run is killed in the middle of a mutant, the next run puts the original back in the copy and its baseline builds a library identical, byte for byte, to the unmutated one.
+
+The closing baseline rebuilds the original after the last mutant, so after a run the copy's binaries are the project's, and the next run's baseline compiles nothing unless the project changed.
+
+## A Swift package
+
+Start kleks in the folder holding the packages, name one package's sources or files, and give that package's commands, with `xcodebuild` on a simulator of its own:
+
+```bash
+cd iOS
+xcrun simctl create kleks-tests "iPhone 18 Pro Max"    # prints the simulator's identifier
+xcrun simctl boot <identifier>
+D='platform=iOS Simulator,id=<identifier>'
+kleks Core/Sources/Core/Ulid.swift \
+  --build-command "cd Core && xcodebuild build-for-testing -scheme Core -destination '$D' -derivedDataPath \"\$PWD/DerivedData\" -packageCachePath \"\$PWD/DerivedData/PackageCache\" -quiet" \
+  --test-command "cd Core && xcodebuild test-without-building -scheme Core -destination '$D' -derivedDataPath \"\$PWD/DerivedData\" -quiet" \
+  --timeout 120
+```
+
+- `build-for-testing` compiles the package and its test target and runs nothing; `test-without-building` runs the tests just built, every time it is called.
+- `-scheme Core` run inside the package's folder builds and tests that package only. Name the package's own sources (`Core/Sources`, or files under it): naming `Core` walks its `Tests` folder out, but a folder above several packages tests them all with one package's tests.
+- `-derivedDataPath "$PWD/DerivedData"` keeps Xcode's build output inside the copy, in the package's folder (`<copy>/Core/DerivedData`), where `DerivedData` is build output kleks never touches, at any depth, so it stays warm from one run to the next and `kleks --forget` deletes it. Without it, the build goes to Xcode's shared derived data in the home folder. `-packageCachePath` keeps the fetched packages there too; both paths must be absolute (the commands run in the copy's root, so after `cd Core` `$PWD` is the package's folder inside the copy, `<copy>/Core`), as a relative package cache resolves no package and the scheme is then not found.
+- The destination names a simulator made for kleks by its identifier, never by device name, and never one anybody signs in on. Boot it before the run (`xcrun simctl boot <identifier>`): it then stays booted, and a test run takes 3–6s once the first after the boot is done. Left shut down, it is booted by `xcodebuild` for each test run and shut down again after it, which makes every test run take 18–22s instead.
+- Resolving the packages can rewrite `Package.resolved` (on tyche's `Core`, which pins versions older than `Package.swift` asks for, it always does). That happens in the copy only, and each run's update of the copy puts the project's file back, so the project's `Package.resolved` is never touched. `-onlyUsePackageVersionsFromResolvedFile` would fail on such a file.
+
+Measured on tyche's `Core` package (22 source files, 9 test files, 13 XCTest and 11 Swift Testing tests), with Xcode 27.2 on an iPhone 18 Pro Max simulator with iOS 27.2, on 2026-11-26, the simulator already booted unless the row says otherwise:
+
+| | time |
+|---|---|
+| first run on `Ulid.swift`, making the copy, fetching the packages and building from nothing (10 mutants) | 260–326s |
+| the same with the simulator left shut down, so that each test run boots it (longest mutant 74s) | 438s |
+| build command, nothing changed | 3–4s |
+| test command (the tests run) | 3–4s |
+| one mutant the tests do not catch: build, then tests | 3–5s, then 3–6s |
+| one mutant the tests catch: build, then tests (a failing test run takes `xcodebuild` longer) | 3–5s, then 19–25s |
+| longest mutant of a run on `Ulid.swift` | 28–51s |
+| run on `Ulid.swift` (10 mutants), copy warm | 153–299s, varying from run to run |
+
+The times grow when other builds share the Mac, as other Swift builds did during some of these runs. A time limit of 120 seconds leaves room for a mutant that rebuilds more than one file and fails its tests, even then. In the run on `Ulid.swift`, 4 mutants were killed, 1 did not compile (`timestampCharacters + randomCharacters` to `-`: Swift has no `-` for two arrays, and the compiler says so) and 5 survived: the 4 of `isValid`, which no test calls, and `Int.random(in: 0..<…)` to `1..<…` in `generate`, which never picks the first character, and which the tests, checking only that each character is one of the alphabet, cannot see (applied by hand, `Core`'s tests pass).
+
+Stopping was checked on the same file: with `--timeout 6.5`, which falls during the test command (the build takes 3–4s), the mutants the build accepts print `timed out` (9 of 9 in one run; 7 in another, where 2 test runs ended just under the limit and survived), the closing baseline passes, the run exits 0 and the next run with `--timeout 120` gives the same result as before. No `xcodebuild` is left running. What stays is outside kleks's process groups: the simulator, booted, with one or more `xctest` processes that stopped test runs left inside it (their number varies from run to run), which stay until the simulator shuts down and which a later run does not notice; and Xcode's `DTServiceHub`, `dtarbiter` and `dtsecurity`, started by the system for the test runs. Shutting the simulator down (`xcrun simctl shutdown <identifier>`) ends what runs in it.
+
+## The mutations
+
+Each `a`/`b` pair is replaced both ways; no other replacement is made (no `<` to `>=`):
+
+| Kind | Kotlin | Swift | F# |
+|---|---|---|---|
+| Arithmetic | `+`/`-`, `*`/`/` | same | same |
+| Comparison | `<`/`<=`, `>`/`>=`, never the brackets of type arguments (`listOf<Int>`) | same (`Array<Int>`) | same |
+| Equality | `==`/`!=`, `===`/`!==` | same | `=`/`<>` in an expression, never the `=` of a binding (`let x = …`, a record field, a method call's named argument `T(Count = 1)`) |
+| Logical | `&&`/`\|\|` | same | same |
+| Negation | delete a prefix `!` or `-` (not the `!` of `!in` and `!is`) | delete a prefix `!` or `-`, never the force unwrap `opt!`, `try!` or `as!` | delete `not` applied to a value, `\|> not` with its pipe, and a prefix `-` |
+| Literals | `true`/`false`; the integer literal `0` becomes `1` and `1` becomes `0` (`0L` and `0u` too), other numbers are left alone | same, without the suffixes | same |
+
+In Kotlin and Swift `-1` gives two mutants: deleting the `-`, and `1` to `0`. In F# `-1` is one literal and gives none. Swift's own operators beyond these (`??`, `...`, `..<`, `+=`) and operators a project declares are left alone.
+
+Patterns hold no mutant in F#: not the `0` of `| 0 -> …`, nor of `let (a, 0) = …` or `fun (x, 1) -> …`; a `when` guard is an expression and holds them. A `match` or `function` whose arms share one line (`match a with | 0 -> x | _ -> y`) holds no mutant at all: the parser cannot tell its patterns from its expressions. A method call's argument `Name = value` is taken for a named argument, so `M(a = b)` gives no `=` mutant even where `a` is a value.
+
+## Code no mutant changes
+
+Only code inside a function is mutated, so every mutant has a function to be reported under. What kleks calls a function leaves code out, so the count `--list` prints is not all the code:
+
+- F#: a function is a `let` with arguments at module or type level, a member, an active pattern (named by its pattern, `|Even|Odd|`), or a value bound to a lambda (`let handler = fun …` or `= function …`) or to an object expression. A function, lambda or object expression inside a function is part of it. In a `let rec … and …` group, each binding is its own function. Other values (`let limit = 1 + 1`, a partial application, a composition) are left out, and so are two kinds of function: a property with explicit accessors (`member _.X with get() = …`, or `with get () = … and set v = …`), and a `let` function whose name starts with an uppercase letter (`let Create a = a + 1`), which the parser cannot tell from a union-case pattern such as `let Some y = opt`.
+- Kotlin: a function is a `fun` with a body, `= …` or `{ … }`, that is not inside another function, a lambda or an anonymous object; a function, lambda or class inside a function is part of it. Constructors, `init` blocks, property accessors (`get()`, `set()`), property initializers (`val count = …` outside a function), lambdas outside a function, and abstract functions are left out. So are annotation arguments (`@Preview(widthDp = 1)`), which are constants, not code a function runs.
+- Swift: a function is a `func` with a body (an operator function, `static func ==`, is named by its operator), an initializer (`init`), `deinit`, a `subscript` with a body, and a property with a body: a computed property (getter and setter are one function), a `willSet`/`didSet` observer, or a property set to a closure (`let make = { … }`), also at the top of a file. A function or closure inside one is part of it. Stored properties without a body, a property's initial value (the `0` of `var count = 0 { didSet … }`), protocol requirements and attribute arguments (`@available(iOS 15, *)`) are left out. An initializer's `where` clause, which the parser cannot read when it spans lines, is blanked before parsing, byte for byte, so the places printed stay the file's own.
+
+## Exit codes
+
+- `0`: the listing or the run finished, also when mutants survived or no mutant was selected.
+- `1`: a bad option, which prints the reason and the help on standard error; a run without `--build-command`, `--test-command` or `--timeout`; no path, a path that does not exist or lies outside the current directory; a language's parser that cannot be loaded (its first download needs the network); a build or test command that fails on the unmutated copy, before any mutant or after the last one; a copy another run holds; or git failing for `--changed` or `--changed-functions`, outside a git repository for one.
+- `128` plus the signal's number: the run was stopped by an interrupt or a termination signal, after stopping the command it was running.
+
+## Adding a language
+
+A language is one file, `src/kleks/languages/<language>.py`, exposing `SPEC`, a `LanguageSpec` (`src/kleks/spec.py`): its name, its extensions, which paths are test code (`tests`), the build-output folders it names by their name alone (`prunes`, such as `bin`) and, for build output a name does not tell, which folders are (`skips`, such as Kotlin's `build` above `src`), optionally which files are build configuration (`configuration`), left out of the mutants but copied, and `read`, which parses a file's bytes and returns its sites, each with the function it lies in, and whether the parser reported errors. kleks finds the file by scanning that folder: no list names it, and `--help` shows it. A site's byte range must be the file's own: a spec that rewrites its source before parsing keeps every byte in place, and kleks drops a site whose original text differs from the file's bytes. The changes every language shares, mutator's operator pairs, `true`/`false` and `0`/`1`, are in `src/kleks/pairs.py`; a spec finds where they apply in its own tree and adds its own, as F# pairs `=` with `<>`. Build output is left out for every language, in the walk and in the copy alike. A language's tests go in `tests/test_<language>.py`, with one test per row of the mutation table.

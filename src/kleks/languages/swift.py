@@ -1,0 +1,262 @@
+# Reader adapted from dreck's src/dreck/languages/swift.py, adapted from crapper's src/crapper/languages/swift.py (0BSD); skip rules adapted from dreck, which adapted them from doppel's src/doppel/languages/swift.py; operator pairs from mutator's src/mutator/sites.py (0BSD).
+"""Swift.
+
+Functions are functions, initializers (`init`), `deinit` and `subscript` with
+a body, and properties with a body: computed properties (getter and setter
+are one function), `willSet`/`didSet` observers, and a property initialised
+by a closure. A function or closure inside one stays part of it. Stored
+properties without a body get no mutant, and a property's initializer
+(`var d = 0 { didSet … }`) holds no site.
+
+Sites: `+`/`-`, `*`/`/`, `<`/`<=`, `>`/`>=`, `==`/`!=`, `===`/`!==` and
+`&&`/`||` swapped both ways; a prefix `!` or `-` deleted; `true`/`false` and
+the integer literals `0`/`1` swapped. Attribute arguments
+(`@available(iOS 15, *)`) are not code the function runs, so they hold no site.
+
+Node names are those of the alex-pinkus/tree-sitter-swift grammar shipped in
+tree-sitter-language-pack 1.25.2. It reads `<=`, `>=`, `!=` and `!==` as a
+`custom_operator` of an `infix_expression`, while `<`, `>`, `==` and `===`
+have expressions of their own. `!` is one token (`bang`) for "not" and for
+the force unwrap, told apart by its parent: `prefix_expression` against
+`postfix_expression`. The brackets of type arguments (`Array<Int>`) are `<`
+and `>` under `type_arguments`; only a comparison's own tokens are sites.
+"""
+
+import re
+from pathlib import PurePosixPath
+
+from kleks import pairs
+from kleks.model import Function, Reading, Site
+from kleks.spec import LanguageSpec
+from kleks.treesitter import child, end_line, node_text, parse, start_line
+
+# The grammar cannot parse an initializer's `where` clause, which tyche's
+# paging views use. An initializer's signature, up to its opening parenthesis;
+# a call such as `self.init(` or `.init(` is not one.
+_INIT_SIGNATURE = re.compile(rb"(?<![.\w])init[?!]?\s*(?:<[^<>{}()]*>\s*)?\(")
+_INIT_EFFECTS = re.compile(rb"\s*(?:(?:async|rethrows|throws(?:\s*\([^()]*\))?)\s*)*")
+# A `where` clause up to the body's brace, crossing no other declaration.
+_INIT_WHERE = re.compile(
+    rb"where\b(?:(?!\b(?:func|var|let|init|subscript|typealias|associatedtype|case)\b)[^{};])*(?=\{)"
+)
+
+_NESTING = {"lambda_literal"}
+_PROPERTY_BODIES = {"computed_property", "willset_didset_block"}
+
+_SWAPS = pairs.SWAPS | pairs.EQUALITY
+_BINARY = {
+    "additive_expression",
+    "multiplicative_expression",
+    "comparison_expression",
+    "equality_expression",
+    "conjunction_expression",
+    "disjunction_expression",
+}
+_CUSTOM = {"<=", ">=", "!=", "!=="}
+_DELETED = {"bang", "-"}
+
+
+def _blank(data: bytes) -> bytes:
+    """Byte for byte, keeping line ends, so offsets still match the file."""
+
+    return re.sub(rb"[^\n]", b" ", data)
+
+
+def _string_end(data: bytes, start: int, hashes: int) -> int:
+    """The index after the string literal whose opening quote is at `start`.
+
+    A raw string, opened with `hashes` `#`s, has no escapes and ends at a quote
+    followed by as many `#`s. A single-line string also ends at a newline, so
+    an unmatched quote cannot run on.
+    """
+
+    quote = b'"""' if data.startswith(b'"""', start) else b'"'
+    closing = quote + b"#" * hashes
+    index = start + len(quote)
+    while index < len(data):
+        if data[index : index + 1] == b"\\" and not hashes:
+            index += 2
+        elif data.startswith(closing, index):
+            return index + len(closing)
+        elif data[index : index + 1] == b"\n" and quote == b'"':
+            return index
+        else:
+            index += 1
+    return index
+
+
+def _skipped(data: bytes, index: int) -> int | None:
+    """The index after the comment or string literal starting at `index`, if one does."""
+
+    if data.startswith(b"//", index):
+        end = data.find(b"\n", index)
+        return len(data) if end < 0 else end
+    if data.startswith(b"/*", index):
+        end = data.find(b"*/", index + 2)
+        return len(data) if end < 0 else end + 2
+    quote = index
+    while quote < len(data) and data[quote : quote + 1] == b"#":
+        quote += 1
+    if data[quote : quote + 1] == b'"':
+        return _string_end(data, quote, quote - index)
+    return None
+
+
+def _close_paren(data: bytes, start: int) -> int:
+    """The index after the parenthesis that closes the one before `start`,
+    skipping comments and string literals such as a default argument's."""
+
+    depth = 1
+    index = start
+    while index < len(data) and depth:
+        skipped = _skipped(data, index)
+        if skipped is not None:
+            index = skipped
+            continue
+        if data[index : index + 1] == b"(":
+            depth += 1
+        elif data[index : index + 1] == b")":
+            depth -= 1
+        index += 1
+    return index
+
+
+def _without_init_where_clauses(data: bytes) -> bytes:
+    pieces: list[bytes] = []
+    done = 0
+    for found in _INIT_SIGNATURE.finditer(data):
+        if found.start() < done:
+            continue
+        after = _close_paren(data, found.end())
+        effects = _INIT_EFFECTS.match(data, after)
+        where = _INIT_WHERE.match(data, effects.end())
+        if where is None:
+            continue
+        pieces.append(data[done : where.start()])
+        pieces.append(_blank(where.group(0)))
+        done = where.end()
+    pieces.append(data[done:])
+    return b"".join(pieces)
+
+
+def _replacement(node, text: str) -> str | None:
+    parent = node.parent.type if node.parent is not None else ""
+    if parent in _BINARY and node.type in _SWAPS:
+        return _SWAPS[node.type]
+    if parent == "infix_expression" and node.type == "custom_operator" and text in _CUSTOM:
+        return _SWAPS[text]
+    if parent == "prefix_expression" and node.type in _DELETED:
+        return ""
+    if parent == "boolean_literal" and node.type in pairs.BOOLEANS:
+        return pairs.BOOLEANS[node.type]
+    # `0x0`, `0b0`, `0o0` and `0.0` are other node types.
+    if node.type == "integer_literal":
+        return pairs.INTEGERS.get(text)
+    return None
+
+
+def _sites(data: bytes, nodes, function: Function) -> list[Site]:
+    found: list[Site] = []
+    stack = list(reversed(nodes))
+    while stack:
+        current = stack.pop()
+        if current.type == "attribute":
+            continue
+        if current.child_count == 0 or current.type == "custom_operator":
+            text = node_text(data, current)
+            replacement = _replacement(current, text)
+            if replacement is not None:
+                found.append(Site(current.start_byte, current.end_byte, text, replacement, function))
+            continue
+        stack.extend(reversed(current.children))
+    return found
+
+
+def _is_closure_value(node) -> bool:
+    if node.type == "lambda_literal":
+        return True
+    return node.type == "call_expression" and child(node, "lambda_literal") is not None
+
+
+def _function_name(data: bytes, node) -> str | None:
+    """The name after `func`: an identifier, or an operator's token (`static func ==`)."""
+
+    children = node.children
+    keyword = next((i for i, c in enumerate(children) if c.type == "func"), None)
+    if keyword is None or keyword + 1 >= len(children):
+        return None
+    return node_text(data, children[keyword + 1])
+
+
+def _entry(data: bytes, node) -> tuple[str, list] | None:
+    """The name of a function and the nodes that hold its code."""
+
+    kind = node.type
+    if kind == "property_declaration":
+        bodies = [c for c in node.children if c.type in _PROPERTY_BODIES or _is_closure_value(c)]
+        pattern = child(node, "pattern")
+        ident = child(pattern, "simple_identifier") if pattern is not None else None
+        if not bodies or ident is None:
+            return None
+        return node_text(data, ident), bodies
+    if kind == "subscript_declaration":
+        return ("subscript", [node]) if child(node, "computed_property") is not None else None
+    if child(node, "function_body") is None:
+        return None
+    if kind == "function_declaration":
+        name = _function_name(data, node)
+        return (name, [node]) if name is not None else None
+    if kind == "init_declaration":
+        return "init", [node]
+    if kind == "deinit_declaration":
+        return "deinit", [node]
+    return None
+
+
+def _read(data: bytes) -> Reading:
+    blanked = _without_init_where_clauses(data)
+    tree = parse(blanked, "swift")
+    sites: list[Site] = []
+    stack = [tree.root_node]
+    while stack:
+        node = stack.pop()
+        entry = _entry(blanked, node)
+        if entry is not None:
+            name, nodes = entry
+            function = Function(name=name, start_line=start_line(node), end_line=end_line(node))
+            sites.extend(_sites(blanked, nodes, function))
+            continue
+        if node.type in _NESTING:
+            continue
+        stack.extend(reversed(node.children))
+    return Reading(sites=sites, has_error=tree.root_node.has_error)
+
+
+# SwiftPM's and Xcode's build output. `Pods` and `Carthage` hold dependencies a
+# build needs, so the copy takes them.
+_BUILD = frozenset({".build", "DerivedData"})
+
+
+def _tests(path: PurePosixPath) -> bool:
+    """Test targets and files at any depth: a folder ending `Tests`, a file ending `Tests.swift`.
+
+    The first part is the current directory's name: context only.
+    """
+
+    return any(part.endswith(("Tests", "Tests.swift")) for part in path.parts[1:])
+
+
+def _configuration(path: PurePosixPath) -> bool:
+    """The package manifest, at any depth: build configuration no test checks."""
+
+    return path.name == "Package.swift"
+
+
+SPEC = LanguageSpec(
+    name="Swift",
+    extensions=frozenset({".swift"}),
+    tests=_tests,
+    read=_read,
+    prunes=_BUILD,
+    configuration=_configuration,
+)
