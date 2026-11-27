@@ -164,3 +164,14 @@ def test_skip_rules(tmp_path):
     assert selected(tmp_path, "src/main/kotlin/FooTest.kt") == ([], [("src/main/kotlin/FooTest.kt", "is test code")])
     # The current directory's own name is a possible `src` parent, never a reason to leave code out.
     assert selected(tmp_path / "checkout/build", ".") == (["src/main/kotlin/Keep.kt"], [])
+
+
+def test_a_function_without_a_site_is_read():
+    reading = SPEC.read(b"fun label(x: String) = x\n\nfun total(a: Int, b: Int) = a + b\n")
+
+    assert {site.function.name for site in reading.sites} == {"total"}
+
+    assert [(function.name, function.start_line, function.end_line) for function in reading.functions] == [
+        ("label", 1, 1),
+        ("total", 3, 3),
+    ]

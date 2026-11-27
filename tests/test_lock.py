@@ -56,7 +56,7 @@ def test_leftover_group_is_stopped_before_the_run_starts(project, home, capsys):
 
     assert code == 0
     assert err[0] == f"kleks: stopped process group {shell.pid}, which a run cut off left running in the copy"
-    assert err[1].startswith("kleks: 1 file, 1 mutant, 0 did not compile, 1 killed, ")
+    assert err[1].startswith("kleks: 1 file, 1 mutant, 1 function, 0 with no mutant, 0 did not compile, 1 killed, ")
     assert gone(child)
 
 

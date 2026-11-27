@@ -22,8 +22,11 @@ class Site:
 
 @dataclass(frozen=True)
 class Reading:
+    """`functions` holds every function read, those without a site too."""
+
     sites: list[Site]
     has_error: bool
+    functions: list[Function]
 
 
 @dataclass(frozen=True)

@@ -12,12 +12,15 @@ from kleks.model import Function, Reading, Site
 
 def read(data):
     sites = []
+    functions = []
     start = 0
     for number, line in enumerate(data.split(b"\\n"), start=1):
-        function = Function(name=line.split(b" ")[0].decode(), start_line=number, end_line=number)
-        sites += [Site(start + at, start + at + 1, "+", "-", function) for at, byte in enumerate(line) if byte == ord("+")]
+        if line:
+            function = Function(name=line.split(b" ")[0].decode(), start_line=number, end_line=number)
+            functions.append(function)
+            sites += [Site(start + at, start + at + 1, "+", "-", function) for at, byte in enumerate(line) if byte == ord("+")]
         start += len(line) + 1
-    return Reading(sites=sites, has_error=b"ERROR" in data)
+    return Reading(sites=sites, has_error=b"ERROR" in data, functions=functions)
 
 from kleks.spec import LanguageSpec
 
@@ -39,8 +42,8 @@ def stand_in(tmp_path, monkeypatch):
     `checks` folders, it skips `skipped` folders, and a file named
     `Setup.si` is build configuration.
 
-    Each line of a file is a function named by its first word, and each `+`
-    in it is a site that becomes `-`. A file holding `ERROR` has parse errors.
+    Each line of a file that is not empty is a function named by its first
+    word, and each `+` in it is a site that becomes `-`. A file holding `ERROR` has parse errors.
     """
 
     folder = tmp_path / "extra"

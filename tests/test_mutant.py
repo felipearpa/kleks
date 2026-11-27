@@ -14,7 +14,7 @@ SOURCE = b"total a + b\n"
 def mutant(stand_in, tmp_path):
     root = tmp_path / "project"
     path = write(root, "src/Orders.si", SOURCE)
-    (found,), _ = scan([path], root)
+    (found,), _, _ = scan([path], root)
     return found
 
 

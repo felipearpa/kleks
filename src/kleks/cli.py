@@ -6,6 +6,7 @@ from __future__ import annotations
 import signal
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -27,10 +28,10 @@ from kleks.discover import (
     specs,
 )
 from kleks.lock import Held, Lock, hold
-from kleks.model import Mutant
+from kleks.model import Function, Mutant
 from kleks.mutant import DID_NOT_COMPILE, KILLED, SURVIVED, TIMED_OUT, attempt
 from kleks.paths import display_path
-from kleks.report import line
+from kleks.report import line, no_mutant
 from kleks.scan import NOT_UTF8, PARSE_ERRORS, UNREADABLE, scan
 from kleks.treesitter import ParserUnavailable
 
@@ -55,8 +56,9 @@ Languages: {languages}.
 
 Options:
   -h, --help                  Print this help and exit.
-  --list                      Print every mutant, then the count on standard
-                              error, and start no command.
+  --list                      Print every mutant and every function with
+                              none, then the count on standard error, and
+                              start no command.
   --build-command <command>   Compiles the code and its tests and runs none.
                               Run through a shell in the copy, before the
                               tests, for the baseline and every mutant.
@@ -212,26 +214,36 @@ def run(argv: list[str] | None = None) -> int:
     for path, reason in named_out:
         print(f"kleks: {path} {reason}; left out", file=sys.stderr)
     try:
-        mutants, read_out = scan(files, root)
+        mutants, functions, read_out = scan(files, root)
     except ParserUnavailable as exc:
         print(f"kleks: {exc}", file=sys.stderr)
         return 1
     if changes is not None:
-        mutants = _touched(mutants, root, changes)
+        holds = _holds_change(root, changes)
+        mutants = [mutant for mutant in mutants if holds(mutant.path, mutant.site.function)]
+        functions = [(path, function) for path, function in functions if holds(path, function)]
     for path, reason in read_out:
         print(f"kleks: {path} {reason}; left out", file=sys.stderr)
     code = 0
     # With --changed-functions, a file whose changed lines hold no mutant is not counted.
     read = len({mutant.path for mutant in mutants}) if options.changed_functions else len(files) - len(read_out)
-    count = [_plural(read, "file"), _plural(len(mutants), "mutant")]
+    mutated = {(mutant.path, mutant.site.function) for mutant in mutants}
+    silent = [(path, function) for path, function in functions if (path, function) not in mutated]
+    count = [
+        _plural(read, "file"),
+        _plural(len(mutants), "mutant"),
+        _plural(len(functions), "function"),
+        f"{len(silent)} with no mutant",
+    ]
     left_out = named_out + read_out
     after: list[str] = []
+    if options.list:
+        order = {display_path(path, root): index for index, path in enumerate(files)}
+        for text in _listing(mutants, silent, order):
+            print(text, flush=True)
     if not mutants:
         print("kleks: no mutant selected", file=sys.stderr)
-    elif options.list:
-        for mutant in mutants:
-            print(line(mutant), flush=True)
-    else:
+    elif not options.list:
         try:
             with runner.stopping():
                 ran = _locked(root, mutants, options)
@@ -263,16 +275,24 @@ def _changes(paths: list[Path], options: Options) -> ChangedLines:
     return changes
 
 
-def _touched(mutants: list[Mutant], root: Path, changes: ChangedLines) -> list[Mutant]:
-    """The mutants whose function holds a changed line."""
+def _holds_change(root: Path, changes: ChangedLines) -> Callable[[str, Function], bool]:
+    """Whether a function, by its file's displayed path, holds a changed line; every line of a file git gives as None."""
 
     by_file = {display_path(path, root): lines for path, lines in changes.items()}
-    return [
-        mutant
-        for mutant in mutants
-        if (lines := by_file.get(mutant.path, set())) is None
-        or any(mutant.site.function.start_line <= number <= mutant.site.function.end_line for number in lines)
-    ]
+
+    def holds(path: str, function: Function) -> bool:
+        lines = by_file.get(path, set())
+        return lines is None or any(function.start_line <= number <= function.end_line for number in lines)
+
+    return holds
+
+
+def _listing(mutants: list[Mutant], silent: list[tuple[str, Function]], order: dict[str, int]) -> list[str]:
+    """A line per mutant and per function with none, each function's line where its mutants would be."""
+
+    entries = [((order[mutant.path], mutant.line, mutant.column), line(mutant)) for mutant in mutants]
+    entries += [((order[path], function.start_line, 0), no_mutant(path, function)) for path, function in silent]
+    return [text for _, text in sorted(entries, key=lambda entry: entry[0])]
 
 
 def _forget(options: Options) -> int:

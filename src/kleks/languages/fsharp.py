@@ -229,37 +229,40 @@ def _member_name(data: bytes, defn) -> str | None:
     return node_text(data, ident) if ident is not None else None
 
 
-def _function_sites(data: bytes, defn) -> list[Site]:
-    found: list[Site] = []
+def _function_sites(data: bytes, defn) -> list[_Sites]:
+    """Each function `defn` defines, with its sites."""
+
     if defn.type == "function_or_value_defn":
+        found: list[_Sites] = []
         for start, left, body in _bindings(defn):
             name = _binding_name(data, left, body)
             if name is not None:
                 sites = _Sites(data, Function(name, start_line(start), end_line(body)))
                 sites.walk(body)
-                found += sites.found
+                found.append(sites)
         return found
     name = _member_name(data, defn)
     equals = child(defn, "=")
     if name is None or equals is None:
-        return found
+        return []
     owner = defn.parent if defn.parent is not None else defn
     sites = _Sites(data, Function(name, start_line(owner), end_line(defn)))
     for node in defn.children[defn.children.index(equals) + 1 :]:
         sites.walk(node)
-    return sites.found
+    return [sites]
 
 
 def _read(data: bytes) -> Reading:
     tree = parse(data, "fsharp")
-    sites: list[Site] = []
+    read: list[_Sites] = []
     stack = [tree.root_node]
     while stack:
         node = stack.pop()
         if node.type in _BODIES and not _is_nested(node):
-            sites += _function_sites(data, node)
+            read += _function_sites(data, node)
         stack.extend(reversed(node.children))
-    return Reading(sites=sorted(sites, key=lambda site: site.start), has_error=tree.root_node.has_error)
+    sites = sorted((site for function in read for site in function.found), key=lambda site: site.start)
+    return Reading(sites=sites, has_error=tree.root_node.has_error, functions=[function.function for function in read])
 
 
 # .NET build output.

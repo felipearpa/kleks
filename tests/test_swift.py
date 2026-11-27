@@ -200,3 +200,14 @@ def test_skip_rules(tmp_path):
     assert selected(tmp_path, "Core/.build") == ([], [("Core/.build", "lies in build output")])
     # The current directory's own name never leaves code out.
     assert selected(tmp_path / "Checks/AppTests", ".") == (["Sources/Keep.swift"], [])
+
+
+def test_a_function_without_a_site_is_read():
+    reading = SPEC.read(b"func label(_ x: String) -> String {\n    x\n}\n\nfunc total(a: Int, b: Int) -> Int { a + b }\n")
+
+    assert {site.function.name for site in reading.sites} == {"total"}
+
+    assert [(function.name, function.start_line, function.end_line) for function in reading.functions] == [
+        ("label", 1, 3),
+        ("total", 5, 5),
+    ]

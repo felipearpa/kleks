@@ -7,7 +7,7 @@ from bisect import bisect_right
 from pathlib import Path
 
 from kleks.discover import spec_of
-from kleks.model import Mutant, Site
+from kleks.model import Function, Mutant, Site
 from kleks.paths import display_path
 from kleks.treesitter import ParserUnavailable
 
@@ -35,14 +35,16 @@ def _place(data: bytes, path: str, sites: list[Site]) -> list[Mutant]:
     return placed
 
 
-def scan(files: list[Path], root: Path) -> tuple[list[Mutant], list[tuple[str, str]]]:
-    """The mutants of `files` and each file left out with why.
+def scan(files: list[Path], root: Path) -> tuple[list[Mutant], list[tuple[str, Function]], list[tuple[str, str]]]:
+    """The mutants of `files`, each function read with its file, and each file left out with why.
 
-    A file with parse errors is left out whole: with the structure around an
-    error lost, a site can be the wrong operator or in the wrong function.
+    A file with parse errors is left out whole, its functions too: with the
+    structure around an error lost, a site can be the wrong operator or in the
+    wrong function.
     """
 
     mutants: list[Mutant] = []
+    functions: list[tuple[str, Function]] = []
     left_out: list[tuple[str, str]] = []
     for path in files:
         spec = spec_of(path)
@@ -67,4 +69,5 @@ def scan(files: list[Path], root: Path) -> tuple[list[Mutant], list[tuple[str, s
             left_out.append((file, PARSE_ERRORS))
             continue
         mutants.extend(_place(data, file, reading.sites))
-    return mutants, left_out
+        functions.extend((file, function) for function in reading.functions)
+    return mutants, functions, left_out

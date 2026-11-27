@@ -200,3 +200,14 @@ def test_skip_rules(tmp_path):
     assert selected(tmp_path, ".") == (["Api/src/Orders.fs", "Api/src/Script.fsx", "Contest/Keep.fs"], [])
     assert selected(tmp_path, "Api/test") == ([], [("Api/test", "is test code")])
     assert selected(tmp_path, "Api/src/obj") == ([], [("Api/src/obj", "lies in build output")])
+
+
+def test_a_function_without_a_site_is_read():
+    reading = SPEC.read(b"module M\n\nlet label x =\n    x\n\nlet total a b = a + b\n")
+
+    assert {site.function.name for site in reading.sites} == {"total"}
+
+    assert [(function.name, function.start_line, function.end_line) for function in reading.functions] == [
+        ("label", 3, 4),
+        ("total", 6, 6),
+    ]

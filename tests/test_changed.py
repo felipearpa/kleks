@@ -77,6 +77,7 @@ def test_changed_keeps_added_modified_and_untracked_files(committed, capsys):
         "orders/Edited.si:1:7  + to -  first",
         "orders/Edited.si:2:8  + to -  second",
         "orders/Edited.si:3:7  + to -  third",
+        "orders/Edited.si:4  no mutant  fourth",
         "orders/Loose.si:1:7  + to -  loose",
     ]
     assert err[0].startswith("kleks: 3 files, 5 mutants, ")
@@ -90,7 +91,7 @@ def test_changed_names_a_changed_test_file(committed, capsys):
     assert code == 0
     assert out == []
     assert err[:2] == ["kleks: orders/checks/EditedCheck.si is test code; left out", "kleks: no mutant selected"]
-    assert err[2].startswith("kleks: 0 files, 0 mutants, left out: 1 test code, ")
+    assert err[2].startswith("kleks: 0 files, 0 mutants, 0 functions, 0 with no mutant, left out: 1 test code, ")
     assert len(err) == 3
 
 
@@ -102,7 +103,7 @@ def test_changed_names_a_changed_build_configuration(committed, capsys):
     assert code == 0
     assert out == []
     assert err[:2] == ["kleks: orders/Setup.si is build configuration; left out", "kleks: no mutant selected"]
-    assert err[2].startswith("kleks: 0 files, 0 mutants, left out: 1 build configuration, ")
+    assert err[2].startswith("kleks: 0 files, 0 mutants, 0 functions, 0 with no mutant, left out: 1 build configuration, ")
 
 
 def test_changed_names_a_named_test_folder_once(committed, capsys):
@@ -154,8 +155,19 @@ def test_changed_functions_counts_only_files_left_with_a_mutant(committed, capsy
     code, out, err = listed(capsys, "--changed-functions", "orders")
 
     assert code == 0
-    assert out == ["orders/Edited.si:2:8  + to -  second"]
-    assert err[0].startswith("kleks: 1 file, 1 mutant, ")
+    assert out == ["orders/Edited.si:2:8  + to -  second", "orders/Same.si:2  no mutant  plain"]
+    assert err[0].startswith("kleks: 1 file, 1 mutant, 2 functions, 1 with no mutant, ")
+
+
+def test_changed_functions_counts_only_functions_holding_a_changed_line(committed, capsys):
+    write(committed, "orders/Edited.si", "first +\nsecond +\nthird +\nfourth\nfifth\n")
+
+    code, out, err = listed(capsys, "--changed-functions", "orders")
+
+    assert code == 0
+    assert out == ["orders/Edited.si:4  no mutant  fourth", "orders/Edited.si:5  no mutant  fifth"]
+    assert err[0] == "kleks: no mutant selected"
+    assert err[1].startswith("kleks: 0 files, 0 mutants, 2 functions, 2 with no mutant, ")
 
 
 def test_changed_functions_keeps_the_function_holding_a_changed_line(committed, capsys):

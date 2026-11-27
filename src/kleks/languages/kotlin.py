@@ -91,18 +91,20 @@ def _read(data: bytes) -> Reading:
     blanked = _blank(data)
     tree = parse(blanked, "kotlin")
     sites: list[Site] = []
+    functions: list[Function] = []
     stack = [tree.root_node]
     while stack:
         node = stack.pop()
         if node.type == "function_declaration":
             function = _function(blanked, node)
             if function is not None:
+                functions.append(function)
                 sites.extend(_sites(blanked, node, function))
             continue
         if node.type in _NESTING:
             continue
         stack.extend(reversed(node.children))
-    return Reading(sites=sites, has_error=tree.root_node.has_error)
+    return Reading(sites=sites, has_error=tree.root_node.has_error, functions=functions)
 
 
 _BUILD = frozenset({"build", ".gradle"})

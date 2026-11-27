@@ -19,11 +19,23 @@ def test_list_prints_each_site(project, capsys):
     assert code == 0
     assert out == [
         "orders/Orders.si:1:9  + to -  total",
+        "orders/Orders.si:2  no mutant  label",
         "orders/Orders.si:3:6  + to -  rest",
         "orders/Other.sin:1:7  + to -  first",
     ]
     assert len(err) == 1
-    assert err[0].startswith("kleks: 2 files, 3 mutants, ")
+    assert err[0].startswith("kleks: 2 files, 3 mutants, 4 functions, 1 with no mutant, ")
+
+
+def test_list_names_a_function_with_no_mutant_at_its_first_line(project, capsys):
+    write(project, "orders/Orders.si", "label x\n\nplain y\n")
+
+    code, out, err = listed(capsys, "orders")
+
+    assert code == 0
+    assert out == ["orders/Orders.si:1  no mutant  label", "orders/Orders.si:3  no mutant  plain"]
+    assert err[0] == "kleks: no mutant selected"
+    assert err[1].startswith("kleks: 1 file, 0 mutants, 2 functions, 2 with no mutant, ")
 
 
 def test_column_counts_characters(project, capsys):
@@ -39,7 +51,7 @@ def test_column_skips_byte_order_mark(project, capsys):
 
 
 def test_broken_or_non_utf8_file_is_left_out(project, capsys):
-    write(project, "src/Broken.si", "ERROR +\n")
+    write(project, "src/Broken.si", "ERROR +\nplain\n")
     write(project, "src/Latin.si", b"caf\xe9 +\n")
     write(project, "src/Good.si", "good +\n")
 
@@ -47,11 +59,12 @@ def test_broken_or_non_utf8_file_is_left_out(project, capsys):
 
     assert code == 0
     assert out == ["src/Good.si:1:6  + to -  good"]
+    # The functions of a file left out are not counted.
     assert err[:2] == [
         "kleks: src/Broken.si has parse errors; left out",
         "kleks: src/Latin.si is not UTF-8; left out",
     ]
-    assert err[2].startswith("kleks: 1 file, 1 mutant, left out: 1 with parse errors, 1 not UTF-8, ")
+    assert err[2].startswith("kleks: 1 file, 1 mutant, 1 function, 0 with no mutant, left out: 1 with parse errors, 1 not UTF-8, ")
 
 
 def test_named_test_code_is_counted(project, capsys):
@@ -62,7 +75,7 @@ def test_named_test_code_is_counted(project, capsys):
     assert code == 0
     assert out == []
     assert err[:2] == ["kleks: checks is test code; left out", "kleks: no mutant selected"]
-    assert err[2].startswith("kleks: 0 files, 0 mutants, left out: 1 test code, ")
+    assert err[2].startswith("kleks: 0 files, 0 mutants, 0 functions, 0 with no mutant, left out: 1 test code, ")
 
 
 def test_named_build_configuration_is_counted(project, capsys):
@@ -73,7 +86,7 @@ def test_named_build_configuration_is_counted(project, capsys):
     assert code == 0
     assert out == []
     assert err[:2] == ["kleks: Setup.si is build configuration; left out", "kleks: no mutant selected"]
-    assert err[2].startswith("kleks: 0 files, 0 mutants, left out: 1 build configuration, ")
+    assert err[2].startswith("kleks: 0 files, 0 mutants, 0 functions, 0 with no mutant, left out: 1 build configuration, ")
 
 
 @pytest.mark.parametrize(
@@ -154,7 +167,9 @@ def test_run_prints_survivors_and_others_not_killed(project, home, capsys):
         "timed out        orders/Orders.si:4:8  + to -  slow",
     ]
     assert len(err) == 1
-    assert err[0].startswith("kleks: 1 file, 4 mutants, 1 did not compile, 1 killed, 1 timed out, 1 survived, longest ")
+    assert err[0].startswith(
+        "kleks: 1 file, 4 mutants, 4 functions, 0 with no mutant, 1 did not compile, 1 killed, 1 timed out, 1 survived, longest "
+    )
     assert (project / "orders/Orders.si").read_text() == "total a + b\nkept c + d\nbroken e + f\nslow g + h\n"
 
 
@@ -195,8 +210,17 @@ def test_empty_selection_says_so_and_runs_nothing(project, home, capsys):
 
     assert (code, out) == (0, [])
     assert err[0] == "kleks: no mutant selected"
-    assert err[1].startswith("kleks: 1 file, 0 mutants, ")
+    assert err[1].startswith("kleks: 1 file, 0 mutants, 1 function, 1 with no mutant, ")
     assert not home.exists()
+
+
+def test_run_counts_a_function_with_no_mutant_and_prints_no_line_for_it(project, home, capsys):
+    write(project, "orders/Orders.si", "total a + b\nlabel x\nkept c + d\n")
+
+    code, out, err = ran(capsys, *RUN, "orders")
+
+    assert (code, out) == (0, ["survived         orders/Orders.si:3:8  + to -  kept"])
+    assert err[0].startswith("kleks: 1 file, 2 mutants, 3 functions, 1 with no mutant, 0 did not compile, 1 killed, ")
 
 
 def test_file_changed_since_it_was_read_is_left_out(project, home, capsys, monkeypatch):
@@ -215,7 +239,9 @@ def test_file_changed_since_it_was_read_is_left_out(project, home, capsys, monke
 
     assert (code, out) == (0, [])
     assert err[0] == "kleks: orders/Orders.si changed since it was read; its mutants are left out"
-    assert err[1].startswith("kleks: 1 file, 2 mutants, 0 did not compile, 0 killed, 0 timed out, 0 survived, ")
+    assert err[1].startswith(
+        "kleks: 1 file, 2 mutants, 2 functions, 0 with no mutant, 0 did not compile, 0 killed, 0 timed out, 0 survived, "
+    )
     assert err[1].endswith("left out as their file changed, " + err[1].rsplit(", ", 1)[1])
     assert ", 2 mutants left out as their file changed, " in err[1]
 
@@ -257,7 +283,7 @@ def test_build_output_is_neither_mutated_nor_copied(project, home, capsys):
     code, out, err = ran(capsys, *RUN, "--build-output", "target", "--build-output", "reports", "orders")
 
     assert (code, out) == (0, [])
-    assert err[0].startswith("kleks: 1 file, 1 mutant, 0 did not compile, 1 killed, ")
+    assert err[0].startswith("kleks: 1 file, 1 mutant, 1 function, 0 with no mutant, 0 did not compile, 1 killed, ")
     (copy,) = [path for path in home.rglob("project") if path.is_dir()]
     assert sorted(path.relative_to(copy).as_posix() for path in copy.rglob("*")) == ["orders", "orders/Orders.si"]
 
@@ -271,7 +297,7 @@ def test_file_under_another_language_build_output_is_neither_mutated_nor_copied(
 
     assert (code, out) == (0, [])
     assert len(err) == 1
-    assert err[0].startswith("kleks: 1 file, 1 mutant, 0 did not compile, 1 killed, ")
+    assert err[0].startswith("kleks: 1 file, 1 mutant, 1 function, 0 with no mutant, 0 did not compile, 1 killed, ")
 
 
 def test_named_build_output_is_counted(project, capsys):
@@ -281,7 +307,7 @@ def test_named_build_output_is_counted(project, capsys):
 
     assert (code, out) == (0, [])
     assert err[:2] == ["kleks: orders/build lies in build output; left out", "kleks: no mutant selected"]
-    assert err[2].startswith("kleks: 0 files, 0 mutants, left out: 1 build output, ")
+    assert err[2].startswith("kleks: 0 files, 0 mutants, 0 functions, 0 with no mutant, left out: 1 build output, ")
 
 
 @pytest.mark.parametrize("name", ["a/target", "..", ""])
@@ -308,7 +334,9 @@ def test_baseline_failing_only_at_the_end_keeps_the_lines_and_exits_1(project, h
         "kleks: a mutant stopped midway may have damaged the copy's build output, so the counts of "
         "killed and did not compile are not to be trusted; the lines printed stand",
     ]
-    assert err[3].startswith("kleks: 1 file, 2 mutants, 0 did not compile, 1 killed, 0 timed out, 1 survived, ")
+    assert err[3].startswith(
+        "kleks: 1 file, 2 mutants, 2 functions, 0 with no mutant, 0 did not compile, 1 killed, 0 timed out, 1 survived, "
+    )
 
 
 def test_closing_baseline_puts_the_original_build_back(project, home, capsys):

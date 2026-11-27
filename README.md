@@ -22,7 +22,7 @@ The first run in each language downloads that language's parser, so it needs net
 uv run kleks --list path ...
 ```
 
-Prints one line per mutant that would be made under the paths given, then a summary on standard error, and starts no command. Given `shop/src/main/kotlin/Orders.kt`:
+Prints one line per mutant that would be made under the paths given, and one per function that holds none, then a summary on standard error, and starts no command. Given `shop/src/main/kotlin/Orders.kt`:
 
 ```kotlin
 package shop
@@ -36,6 +36,8 @@ class Orders(private val prices: List<Int>) {
     }
 
     fun label(): String = if (count == 1) "item" else "items"
+
+    fun first(): Int = prices.first()
 }
 ```
 
@@ -46,12 +48,13 @@ shop/src/main/kotlin/Orders.kt:8:24  >= to >  total
 shop/src/main/kotlin/Orders.kt:8:36  - to +  total
 shop/src/main/kotlin/Orders.kt:11:37  == to !=  label
 shop/src/main/kotlin/Orders.kt:11:40  1 to 0  label
+shop/src/main/kotlin/Orders.kt:13  no mutant  first
 ```
 
 and on standard error:
 
 ```
-kleks: 1 file, 4 mutants, 0.02s
+kleks: 1 file, 4 mutants, 3 functions, 1 with no mutant, 0.02s
 ```
 
 Each line holds:
@@ -60,9 +63,11 @@ Each line holds:
 - the change: `>= to >`, or `delete !` when the operator is removed;
 - the name of the function the mutant is in, last because some languages allow spaces in it. It is the function's own name, without its class.
 
-Lines follow the files by path, then the place in the file. The `+ 0` of `count` gives no line: it lies in a property initializer, which no mutant changes (see [Code no mutant changes](#code-no-mutant-changes)).
+A function that holds nothing kleks can change, such as `first`, gets one line instead, `file:line  no mutant  function`, with the function's first line as its place. Its tests may still be weak: kleks has no mutant to ask them with. A run of mutants prints no such line, only the count in its summary.
 
-The summary counts the files read and the mutants, then the files left out by cause (`left out: 1 test code, 1 build output, 1 build configuration, 1 with parse errors, 1 not UTF-8, 1 outside the current directory`) when there are any, and the time. When there is no mutant, a line on standard error says `kleks: no mutant selected` before it.
+Lines follow the files by path, then the place in the file, so a function's `no mutant` line comes where its mutants would. The `+ 0` of `count` gives no line: it lies in a property initializer, which no mutant changes (see [Code no mutant changes](#code-no-mutant-changes)).
+
+The summary counts the files read, the mutants, the functions read and how many of those hold no mutant (`3 functions, 1 with no mutant`; a file left out adds no function), then the files left out by cause (`left out: 1 test code, 1 build output, 1 build configuration, 1 with parse errors, 1 not UTF-8, 1 outside the current directory`) when there are any, and the time. When there is no mutant, a line on standard error says `kleks: no mutant selected` before it.
 
 ### Choosing the files
 
@@ -110,7 +115,7 @@ Every file mutated lies inside the current directory. A file the walk reaches th
 Two options keep, among the files the paths select, only what git reports as changed, so a run after an edit tests the edit and not the whole module:
 
 - `--changed` keeps the files git reports as added, modified or untracked, staged or not. Every function of such a file is mutated.
-- `--changed-functions` keeps the functions holding a line changed since the last commit (`git diff HEAD`, staged or not), and every function of an untracked file. A deleted line counts as a change to the line above it. A change outside every function, such as an import, selects nothing. Once the change is committed it selects nothing: run kleks before committing. The summary counts only the files left with a mutant.
+- `--changed-functions` keeps the functions holding a line changed since the last commit (`git diff HEAD`, staged or not), and every function of an untracked file. A deleted line counts as a change to the line above it. A change outside every function, such as an import, selects nothing. Once the change is committed it selects nothing: run kleks before committing. The summary counts only the files left with a mutant, and only the functions holding a changed line, so a change that touches only functions with no mutant reads `0 files, 0 mutants, 2 functions, 2 with no mutant`.
 
 Git is asked in each named folder, or a named file's folder, so the paths still decide which module is mutated: a change outside them selects nothing. Outside a git repository, either option prints git's reason and exits 1 (`kleks: --changed-functions needs git: fatal: not a git repository …`), and so does a machine without git (`kleks: --changed needs git: git is not installed`).
 
@@ -128,7 +133,7 @@ core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.kt:56:40  || to &
 core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.kt:56:52  == to !=  ofKickoffGroup
 ```
 
-A run with the same selection and the commands of [Android](#android) builds and tests those 3 mutants only, in 12 seconds with the copy warm (`kleks: 1 file, 3 mutants, 3 did not compile, 0 killed, 0 timed out, 0 survived, longest 1.12s, 11.69s`).
+A run with the same selection and the commands of [Android](#android) builds and tests those 3 mutants only, in 12 seconds with the copy warm (`kleks: 1 file, 3 mutants, 3 did not compile, 0 killed, 0 timed out, 0 survived, longest 1.12s, 11.69s`, from before the summary counted functions).
 
 On a tree with nothing changed under the paths, kleks says `kleks: no mutant selected` and exits 0, and a run starts no command.
 
@@ -181,7 +186,7 @@ did not compile  core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.
 - `timed out`: the mutant's build and tests passed the time limit. The limit may be too short.
 - `did not compile`: the build command failed. Usually the compiler rejects the change; a build that fails for another reason, such as a lost network, shows here too.
 
-Killed mutants, those whose tests failed, are not printed. The summary on standard error counts them:
+Killed mutants, those whose tests failed, are not printed. The summary on standard error counts them, after the functions read and those with no mutant as `--list` counts them (this recorded run is from before the summary counted functions):
 
 ```
 kleks: 12 files, 15 mutants, 7 did not compile, 6 killed, 0 timed out, 2 survived, longest 6.77s, 50.71s

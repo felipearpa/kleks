@@ -217,6 +217,7 @@ def _read(data: bytes) -> Reading:
     blanked = _without_init_where_clauses(data)
     tree = parse(blanked, "swift")
     sites: list[Site] = []
+    functions: list[Function] = []
     stack = [tree.root_node]
     while stack:
         node = stack.pop()
@@ -224,12 +225,13 @@ def _read(data: bytes) -> Reading:
         if entry is not None:
             name, nodes = entry
             function = Function(name=name, start_line=start_line(node), end_line=end_line(node))
+            functions.append(function)
             sites.extend(_sites(blanked, nodes, function))
             continue
         if node.type in _NESTING:
             continue
         stack.extend(reversed(node.children))
-    return Reading(sites=sites, has_error=tree.root_node.has_error)
+    return Reading(sites=sites, has_error=tree.root_node.has_error, functions=functions)
 
 
 # SwiftPM's and Xcode's build output. `Pods` and `Carthage` hold dependencies a
