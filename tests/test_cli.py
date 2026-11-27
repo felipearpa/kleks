@@ -1,7 +1,7 @@
 import pytest
 
 from kleks.cli import run
-from helpers import kover, write
+from helpers import commit_all, kover, write
 
 
 def listed(capsys, *args):
@@ -244,6 +244,7 @@ def test_file_changed_since_it_was_read_is_left_out(project, home, capsys, monke
     )
     assert err[1].endswith("left out as their file changed, " + err[1].rsplit(", ", 1)[1])
     assert ", 2 mutants left out as their file changed, " in err[1]
+    assert "longest" not in err[1]
 
 
 def test_one_changed_mutant_reads_in_the_singular(project, home, capsys, monkeypatch):
@@ -451,7 +452,7 @@ def test_mutant_on_a_line_that_did_not_run_is_neither_built_nor_tested(project, 
         capsys, *commands, "--coverage-command", leaves("out/report.xml", report), "--coverage-report", "out/report.xml", "orders"
     )
 
-    assert (code, out) == (0, ["survived         orders/Orders.si:2:8  + to -  kept"])
+    assert (code, out) == (0, ["survived         orders/Orders.si:2:8  + to -  kept", "not reached      orders/Orders.si:3  1 mutant  idle"])
     assert "idle e - f" not in log.read_text()
     assert err[0].startswith(
         "kleks: 1 file, 3 mutants, 3 functions, 0 with no mutant, 0 did not compile, 1 killed, 0 timed out, 1 survived, 1 not reached, longest "
@@ -491,3 +492,144 @@ def test_list_says_it_ignores_the_options_only_a_run_uses(project, home, capsys)
     assert err[0] == "kleks: --list starts no command; ignored: --build-command, --coverage-command"
     assert err[1].startswith("kleks: 1 file, 1 mutant, ")
     assert not home.exists()
+
+
+def covered(capsys, report: dict[str, dict[int, int]], *paths: str, log=None, more=()):
+    """A run whose coverage command leaves `report`; each build appends the files built to `log`."""
+
+    build = f"cat orders/*.si* >> {log}" if log else "true"
+    text = kover(report)
+    return ran(
+        capsys, "--build-command", build, "--test-command", "grep -q 'a + b' orders/Orders.si", "--timeout", "30",
+        "--coverage-command", leaves("out/report.xml", text), "--coverage-report", "out/report.xml", *more, *paths,
+    )
+
+
+def test_mutant_on_an_unlisted_line_runs_when_a_line_of_its_function_ran(project, home, capsys, tmp_path):
+    # Line 3 is listed and ran, line 4 of the same function is not listed; `idle` holds no line that ran.
+    write(project, "orders/Orders.si", "total a + b\nkept c\n  + d\nidle e\n  + f\n")
+    log = tmp_path / "log"
+
+    code, out, err = covered(capsys, {"orders/Orders.si": {1: 3, 2: 3, 4: 0}}, "orders", log=log)
+
+    assert (code, out) == (0, [
+        "survived         orders/Orders.si:3:3  + to -  kept",
+        "not reached      orders/Orders.si:4  1 mutant  idle",
+    ])
+    assert "  - d" in log.read_text()
+    assert "  - f" not in log.read_text()
+    assert ", 1 survived, 1 not reached, longest " in err[0]
+
+
+def test_function_with_no_mutant_reached_prints_one_line_and_one_partly_reached_none(project, home, capsys):
+    write(project, "orders/Orders.si", "total a + b\nhalf c + d\n  + e\nidle f + g\n  + h\nlast i + j\n")
+
+    code, out, err = covered(capsys, {"orders/Orders.si": {1: 3, 2: 3, 3: 0, 4: 0, 5: 0, 6: 3}}, "orders")
+
+    assert (code, out) == (0, [
+        "survived         orders/Orders.si:2:8  + to -  half",
+        "not reached      orders/Orders.si:4  2 mutants  idle",
+        "survived         orders/Orders.si:6:8  + to -  last",
+    ])
+    assert ", 2 survived, 3 not reached, longest " in err[0]
+
+
+def test_file_in_no_report_is_not_reached_when_another_file_of_its_language_is(project, home, capsys):
+    write(project, "orders/Orders.si", "total a + b\n")
+    write(project, "orders/Unseen.si", "lone c + d\n")
+
+    code, out, err = covered(capsys, {"orders/Orders.si": {1: 3}}, "orders")
+
+    assert (code, out) == (0, ["not reached      orders/Unseen.si:1  1 mutant  lone"])
+    assert ", 1 not reached, 1 file in no report, longest " in err[0]
+
+
+def test_changed_file_in_no_report_is_not_reached_though_the_only_one_left(project, home, capsys, tmp_path):
+    # The report holds the committed file, which the narrowing leaves out; the new file has no test.
+    write(project, "orders/Orders.si", "total a + b\n")
+    commit_all(project)
+    write(project, "orders/New.si", "fresh c + d\n")
+    log = tmp_path / "log"
+
+    code, out, err = covered(capsys, {"orders/Orders.si": {1: 3}}, "orders", log=log, more=("--changed-functions",))
+
+    assert (code, out) == (0, ["not reached      orders/New.si:1  1 mutant  fresh"])
+    assert not log.exists()
+    assert err[0] == "kleks: no mutant was reached by the coverage command; no baseline and no mutant was run"
+    assert err[1].startswith("kleks: 1 file, 1 mutant, 1 function, 0 with no mutant, ")
+    assert ", 1 not reached, 1 file in no report, " in err[1]
+
+
+def test_language_the_report_holds_no_file_of_runs_every_mutant_and_says_so(project, home, capsys, tmp_path):
+    write(project, "orders/Orders.si", "total a + b\nkept c + d\n")
+    log = tmp_path / "log"
+
+    code, out, err = covered(capsys, {"elsewhere/Other.si": {1: 0}}, "orders", log=log)
+
+    assert (code, out) == (0, ["survived         orders/Orders.si:2:8  + to -  kept"])
+    assert "kept c - d" in log.read_text()
+    assert err[0] == "kleks: the coverage report holds no Standin file under the paths named; their mutants are built and tested"
+    assert ", 1 survived, 0 not reached, longest " in err[1]
+
+
+def test_nothing_reached_ends_before_the_baseline(project, home, capsys, tmp_path):
+    write(project, "orders/Orders.si", "total a + b\nidle c + d\n")
+    log = tmp_path / "log"
+
+    code, out, err = covered(capsys, {"orders/Orders.si": {1: 0, 2: 0}}, "orders", log=log)
+
+    assert (code, out) == (0, [
+        "not reached      orders/Orders.si:1  1 mutant  total",
+        "not reached      orders/Orders.si:2  1 mutant  idle",
+    ])
+    assert not log.exists()
+    assert err[0] == "kleks: no mutant was reached by the coverage command; no baseline and no mutant was run"
+    assert err[1].startswith(
+        "kleks: 1 file, 2 mutants, 2 functions, 0 with no mutant, 0 did not compile, 0 killed, 0 timed out, 0 survived, 2 not reached, "
+    )
+    # No mutant ran, so there is no longest one.
+    assert "longest" not in err[1]
+
+
+def test_file_more_than_one_report_entry_could_be_runs(project, home, capsys, tmp_path):
+    # The report names `orders/Orders.si` by its folder and name, which fits both files; in doubt they run.
+    write(project, "a/orders/Orders.si", "first a + b\n")
+    write(project, "b/orders/Orders.si", "second c + d\n")
+    write(project, "c/Other.si", "other e + f\n")
+    log = tmp_path / "log"
+    report = kover({"orders/Orders.si": {1: 3}, "c/Other.si": {1: 3}})
+
+    code, out, err = ran(
+        capsys, "--build-command", f"cat a/orders/Orders.si b/orders/Orders.si >> {log}", "--test-command", "true",
+        "--timeout", "30", "--coverage-command", leaves("out/report.xml", report), "--coverage-report", "out/report.xml",
+        "a", "b", "c",
+    )
+
+    assert code == 0
+    assert "first a - b" in log.read_text()
+    assert "second c - d" in log.read_text()
+    assert out == [
+        "survived         a/orders/Orders.si:1:9  + to -  first",
+        "survived         b/orders/Orders.si:1:10  + to -  second",
+        "survived         c/Other.si:1:9  + to -  other",
+    ]
+    assert "in no report" not in err[-1]
+
+
+def test_file_whose_only_report_entry_belongs_to_a_longer_path_is_in_no_report(project, home, capsys, tmp_path):
+    # `x/b/main.si` names the longer file; `b/main.si` is a file the report lacks.
+    write(project, "b/main.si", "short a + b\n")
+    write(project, "x/b/main.si", "long c + d\n")
+    log = tmp_path / "log"
+    report = kover({"x/b/main.si": {1: 3}})
+
+    code, out, err = ran(
+        capsys, "--build-command", f"cat b/main.si x/b/main.si >> {log}", "--test-command", "true",
+        "--timeout", "30", "--coverage-command", leaves("out/report.xml", report), "--coverage-report", "out/report.xml",
+        "b", "x",
+    )
+
+    assert code == 0
+    assert out == ["not reached      b/main.si:1  1 mutant  short", "survived         x/b/main.si:1:8  + to -  long"]
+    assert "short a - b" not in log.read_text()
+    assert ", 1 not reached, 1 file in no report, longest " in err[-1]

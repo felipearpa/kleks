@@ -24,6 +24,14 @@ class ReportError(Exception):
 Lines = dict[int, bool]
 
 
+@dataclass(frozen=True)
+class Match:
+    """The one report key of a source file, or None; `fits` when any key fits it, the key found or several."""
+
+    key: str | None
+    fits: bool
+
+
 @dataclass
 class Reports:
     """Each file's lines by the path its report names. `copy` is the folder the
@@ -34,15 +42,27 @@ class Reports:
     files: dict[str, Lines]
     copy: Path
     sources: list[tuple[str, ...]] = field(default_factory=list)
-    _keys: dict[str, str | None] = field(default_factory=dict, repr=False, compare=False)
+    _matches: dict[str, Match] = field(default_factory=dict, repr=False, compare=False)
+
+    def _match(self, path: str) -> Match:
+        if path not in self._matches:
+            found = _select_key(list(self.files), path, self.copy, self.sources) if self.files else Match(None, False)
+            self._matches[path] = found
+        return self._matches[path]
 
     def record(self, path: str) -> Lines | None:
         """The lines of the source file at `path`, relative to the copy, or None when no report holds it."""
 
-        if path not in self._keys:
-            self._keys[path] = _select_key(list(self.files), path, self.copy, self.sources) if self.files else None
-        key = self._keys[path]
+        key = self._match(path).key
         return None if key is None else self.files[key]
+
+    def names(self, path: str) -> bool:
+        """Whether a report path fits the source file at `path`, also one that fits more files than one.
+
+        `record` gives no lines for the second, and that file is not one the report lacks.
+        """
+
+        return self._match(path).fits
 
 
 def normalize_path(path: str) -> str:
@@ -115,24 +135,26 @@ def _forward(keys: list[tuple[str, str]], spellings: list[list[str]], sources: l
     return list(dict.fromkeys(key for extra, key in found if extra == fewest))
 
 
-def _reverse(keys: list[tuple[str, str]], spellings: list[list[str]], sources: list[tuple[str, ...]]) -> str | None:
-    """The one key that is a shorter tail of a spelling, and of no other source."""
+def _reverse(keys: list[tuple[str, str]], spellings: list[list[str]], sources: list[tuple[str, ...]]) -> Match:
+    """The one key that is a shorter tail of a spelling, and of no other source; it fits also when other sources share it."""
 
     own = {tuple(parts) for parts in spellings}
+    tails = False
     found: list[str] = []
     for parts in spellings:
         for key, normal in keys:
             key_parts = _segments(normal)
             if not key_parts or len(key_parts) >= len(parts) or not _ends_with(parts, key_parts):
                 continue
+            tails = True
             if not _another_source_ends_with(key_parts, sources, own):
                 found.append(key)
     unique = list(dict.fromkeys(found))
-    return unique[0] if len(unique) == 1 else None
+    return Match(unique[0] if len(unique) == 1 else None, tails)
 
 
-def _select_key(keys: list[str], path: str, copy: Path, sources: list[tuple[str, ...]]) -> str | None:
-    """The report key for one source file.
+def _select_key(keys: list[str], path: str, copy: Path, sources: list[tuple[str, ...]]) -> Match:
+    """The report key for one source file, and whether any key fits it.
 
     An exact path wins. A report path may be the source path plus a prefix
     (`proj/src/a` for `src/a`), the fewest extra folders winning and a tie
@@ -140,7 +162,8 @@ def _select_key(keys: list[str], path: str, copy: Path, sources: list[tuple[str,
     suffix of that key, so `b/main` does not take `a/b/main`. Failing both,
     a key that is a shorter tail of the path matches when no other source
     ends with it, so a report naming a file by its package and name finds
-    it, and two files of one name in two packages are told apart.
+    it, and two files of one name in two packages are told apart. A tie, or
+    a tail other sources end with too, fits the file without a key.
     """
 
     normals = [(key, normalize_path(key)) for key in keys]
@@ -148,11 +171,11 @@ def _select_key(keys: list[str], path: str, copy: Path, sources: list[tuple[str,
     for candidate in candidates:
         for key, normal in normals:
             if normal == candidate:
-                return key
+                return Match(key, True)
     spellings = [parts for parts in (_segments(candidate) for candidate in candidates) if parts]
     forward = _forward(normals, spellings, sources)
     if forward:
-        return forward[0] if len(forward) == 1 else None
+        return Match(forward[0] if len(forward) == 1 else None, True)
     return _reverse(normals, spellings, sources)
 
 

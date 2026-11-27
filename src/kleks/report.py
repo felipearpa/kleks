@@ -1,5 +1,5 @@
 # Adapted from dreck's src/dreck/report.py.
-"""One line per mutant, and per function with none."""
+"""One line per mutant, per function with none, and per function none of whose mutants is reached."""
 
 from kleks.model import Function, Mutant
 
@@ -16,3 +16,7 @@ def line(mutant: Mutant) -> str:
 
 def no_mutant(path: str, function: Function) -> str:
     return f"{path}:{function.start_line}  no mutant  {function.name}"
+
+
+def not_reached(path: str, function: Function, count: int) -> str:
+    return f"{path}:{function.start_line}  {count} mutant{'' if count == 1 else 's'}  {function.name}"

@@ -27,13 +27,14 @@ from kleks.discover import (
     named,
     output,
     select,
+    spec_of,
     specs,
 )
 from kleks.lock import Held, Lock, hold
 from kleks.model import Function, Mutant
 from kleks.mutant import DID_NOT_COMPILE, KILLED, NOT_REACHED, SURVIVED, TIMED_OUT, attempt
 from kleks.paths import display_path
-from kleks.report import line, no_mutant
+from kleks.report import line, no_mutant, not_reached
 from kleks.scan import NOT_UTF8, PARSE_ERRORS, UNREADABLE, scan
 from kleks.treesitter import ParserUnavailable
 
@@ -76,9 +77,12 @@ Options:
                               Runs the tests the test command runs, with
                               coverage on, and writes a report. Run
                               through a shell in the copy, before the
-                              baseline; a mutant on a line it did not run
-                              is neither built nor tested, and counted as
-                              not reached. Needs --coverage-report.
+                              baseline. A mutant on a line it did not
+                              run, or in a file the report lacks while it
+                              holds another of the language, is neither
+                              built nor tested: it is not reached, and a
+                              function with no mutant reached prints one
+                              line. Needs --coverage-report.
   --coverage-report <path>    Where the coverage command leaves its report,
                               a file or folder inside the current
                               directory. Deleted in the copy before the
@@ -109,10 +113,12 @@ Exit codes:
      outside the current directory, a language's parser that cannot be
      loaded (its first download needs the network), a build or test
      command that fails before any mutant or after the last one, a copy
-     another run holds, a coverage command that fails or leaves no report
-     kleks can read at a report path, a report path a link leads out of
-     the copy, or git failing for --changed or --changed-functions
-     (outside a git repository, for one)
+     another run holds, --coverage-command without --coverage-report or
+     the reverse, a coverage report path outside the current directory, a
+     coverage command that fails or leaves no report kleks can read at a
+     report path, a report path a link leads out of the copy, or git
+     failing for --changed or --changed-functions (outside a git
+     repository, for one)
   128 + the signal number: stopped by an interrupt or a termination signal,
      after stopping the command it was running
 """
@@ -401,27 +407,39 @@ def _mutate(
 
     The summary's counts, the number of mutants whose file changed and whether
     the closing baseline passed; None when the coverage command or the opening
-    baseline fails.
+    baseline fails. With no mutant reached, no baseline runs.
     """
 
     run = partial(runner.run, record=lock.record)
     for path in update(root, copy, lambda relative: output(relative, options.outputs)):
         print(f"kleks: {path} cannot be read; left out of the copy", file=sys.stderr)
-    reports = None
+    statuses = {DID_NOT_COMPILE: 0, KILLED: 0, TIMED_OUT: 0, SURVIVED: 0}
+    reached = set(mutants)
+    unreported: set[str] = set()
     if options.coverage is not None:
         reports = _coverage(run, root, copy, sources, options)
         if reports is None:
             return None
+        reached, unreported, unknown = _reach(reports, sources, mutants)
+        for name in unknown:
+            print(
+                f"kleks: the coverage report holds no {name} file under the paths named; their mutants are built and tested",
+                file=sys.stderr,
+            )
+        statuses[NOT_REACHED] = len(mutants) - len(reached)
+    idle = _idle(mutants, reached)
+    if not reached:
+        for mutant in mutants:
+            _name_idle(mutant, idle)
+        print("kleks: no mutant was reached by the coverage command; no baseline and no mutant was run", file=sys.stderr)
+        return _tally(statuses, unreported, None), 0, True
     if not _baseline(run, root, copy, options, "before any mutant"):
         return None
-    statuses = {DID_NOT_COMPILE: 0, KILLED: 0, TIMED_OUT: 0, SURVIVED: 0}
-    if reports is not None:
-        statuses[NOT_REACHED] = 0
-    longest = 0.0
+    longest: float | None = None
     changed: list[Mutant] = []
     for mutant in mutants:
-        if reports is not None and not _reached(reports, mutant):
-            statuses[NOT_REACHED] += 1
+        if mutant not in reached:
+            _name_idle(mutant, idle)
             continue
         outcome = attempt(mutant, copy, options.build, options.test, options.timeout, run)
         if outcome is None:
@@ -430,11 +448,10 @@ def _mutate(
             changed.append(mutant)
             continue
         statuses[outcome.status] += 1
-        longest = max(longest, outcome.seconds)
+        longest = max(longest or 0.0, outcome.seconds)
         if outcome.status != KILLED:
             print(f"{outcome.status:<{len(DID_NOT_COMPILE)}}  {line(mutant)}", flush=True)
-    tally = [f"{number} {status}" for status, number in statuses.items()]
-    tally.append(f"longest {longest:.2f}s")
+    tally = _tally(statuses, unreported, longest)
     # Also rebuilds the original, so the copy's binaries are the project's.
     trusted = _baseline(run, root, copy, options, "after the last mutant")
     if not trusted:
@@ -466,11 +483,75 @@ def _coverage(run: runner.Run, root: Path, copy: Path, sources: list[str], optio
         return None
 
 
-def _reached(reports: Reports, mutant: Mutant) -> bool:
-    """False only when the report lists the mutant's line as not run: in doubt, a mutant runs."""
+def _reach(reports: Reports, sources: list[str], mutants: list[Mutant]) -> tuple[set[Mutant], set[str], list[str]]:
+    """The mutants to run, the files of mutants in no report, and the languages the report holds no file of.
 
-    lines = reports.record(mutant.path)
-    return lines is None or lines.get(mutant.line, True)
+    A mutant runs when its line ran; on a line the report does not list, when
+    any line of its function ran; in a file the report does not hold, only
+    when the report holds no file of its language among `sources`, every file
+    under the paths named. A file the report names in a way that fits more
+    files than one has no lines either, and its mutants run: in doubt, a
+    mutant runs.
+    """
+
+    languages = {source: spec.name for source in sources if (spec := spec_of(Path(source))) is not None}
+    known: dict[str, bool] = {}
+    for source, language in languages.items():
+        known[language] = known.get(language, False) or reports.names(source)
+    reached: set[Mutant] = set()
+    unreported: set[str] = set()
+    unknown: list[str] = []
+    for mutant in mutants:
+        lines = reports.record(mutant.path)
+        if lines is None and reports.names(mutant.path):
+            reached.add(mutant)
+        elif lines is None:
+            language = languages[mutant.path]
+            if known[language]:
+                unreported.add(mutant.path)
+                continue
+            if language not in unknown:
+                unknown.append(language)
+            reached.add(mutant)
+        elif mutant.line in lines:
+            if lines[mutant.line]:
+                reached.add(mutant)
+        else:
+            function = mutant.site.function
+            if any(lines.get(number, False) for number in range(function.start_line, function.end_line + 1)):
+                reached.add(mutant)
+    return reached, unreported, unknown
+
+
+def _idle(mutants: list[Mutant], reached: set[Mutant]) -> dict[tuple[str, Function], int]:
+    """Each function with mutants and none of them reached, with its number of mutants."""
+
+    count: dict[tuple[str, Function], int] = {}
+    for mutant in mutants:
+        key = (mutant.path, mutant.site.function)
+        count[key] = count.get(key, 0) + 1
+    for mutant in reached:
+        count.pop((mutant.path, mutant.site.function), None)
+    return count
+
+
+def _name_idle(mutant: Mutant, idle: dict[tuple[str, Function], int]) -> None:
+    """At the first mutant of a function none of whose mutants is reached, its `not reached` line; once."""
+
+    key = (mutant.path, mutant.site.function)
+    if key in idle:
+        print(f"{NOT_REACHED:<{len(DID_NOT_COMPILE)}}  {not_reached(mutant.path, key[1], idle.pop(key))}", flush=True)
+
+
+def _tally(statuses: dict[str, int], unreported: set[str], longest: float | None) -> list[str]:
+    """The counts of a run; `longest` is None when no mutant was built, and then left out."""
+
+    tally = [f"{number} {status}" for status, number in statuses.items()]
+    if unreported:
+        tally.append(f"{_plural(len(unreported), 'file')} in no report")
+    if longest is not None:
+        tally.append(f"longest {longest:.2f}s")
+    return tally
 
 
 def _baseline(run: runner.Run, root: Path, copy: Path, options: Options, when: str) -> bool:

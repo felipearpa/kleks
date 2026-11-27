@@ -152,27 +152,20 @@ kleks: a run needs --build-command, --test-command and --timeout; missing: --tim
 - `--build-command` compiles the code and its tests and runs none. When it fails for a mutant, no test runs for it and the mutant is counted as `did not compile`, not as killed: a test that does not compile is no test that caught the mutant.
 - `--test-command` runs the tests, and must run them every time it is called: a build tool that finds its test task up to date runs no test, and every mutant would survive. The command is the same for every mutant, so give the commands of the one module the paths belong to (see [Android](#android)).
 - `--timeout` is the longest, in seconds, one mutant's build and tests may take together. A mutant that takes longer is stopped, with every process its command started in the command's process group, and reported as `timed out`. The summary prints the longest mutant, which is what to set the limit from.
-- `--coverage-command` and `--coverage-report`, optional and given together, skip the mutants no test reaches. The coverage command runs the tests the test command runs, with coverage switched on, and writes a report; `--coverage-report` says where it leaves it, a file or folder relative to the current directory and inside it, given once per path. kleks reads Kover's and JaCoCo's XML, by content, not by name. A mutant whose line the report lists as not run is neither built nor tested, and the summary counts it as `not reached`; a mutant on a line the report does not list, or in a file it does not hold, runs. Given one without the other, or a report path outside the current directory, kleks says so and exits 1:
-
-  ```
-  kleks: --coverage-command and --coverage-report go together; missing: --coverage-report
-  kleks: --coverage-report needs a file or folder inside the current directory, not ../report.xml
-  ```
-
-  The coverage command must run the module's tests and no more: a line only another test reaches reads as run, and its mutants survive as without the options. See [Android](#android) for the commands that worked.
+- `--coverage-command` and `--coverage-report`, optional and given together, skip the mutants no test reaches; see [Skipping what no test reaches](#skipping-what-no-test-reaches).
 - `--build-output <name>`, optional and given once per name, names a further build-output folder, which the copy neither takes from the project nor touches (see [The copy](#the-copy)) and in which no mutant is made.
 
 Both commands run through a shell, in the root of the copy, each in a process group of its own. kleks kills a command's whole group only when the time limit passes or kleks is stopped (see [Stopping a run](#stopping-a-run)). A command that ends on its own keeps what it left running: the processes a build tool leaves behind on purpose, such as Gradle's daemons, which leave the group, or .NET's shared compiler server `VBCSCompiler`, which stays in it and serves the builds of whoever works in the project too, outlive the run as they outlive any build. kleks never runs a build tool's own stop command (`gradlew --stop`, `dotnet build-server shutdown`), which would stop those builds. A run:
 
 1. reads and parses the selected files in the project, as `--list` does;
 2. brings the copy up to date with the project (see [The copy](#the-copy));
-3. given a coverage command, deletes each report path in the copy, runs the command there with no time limit, and reads the reports it left. Deleting the path first makes the report read the one this run wrote: a report under build output stays in the copy from run to run, and a build tool finding it up to date would not write it again. It is the one thing kleks deletes in the copy's build output, and never outside the copy: a report path a link leads out of the copy deletes nothing and exits 1 (see [The copy](#the-copy)). When the command fails, kleks prints its last lines as for a failed baseline (`kleks: the coverage command failed, exit code 1; its last lines:`) and exits 1; when a report path holds no report it reads, `kleks: the coverage command left no report at <path>`, and exits 1 too. It runs before the baseline, so a coverage run that rebuilds the module its own way is built back by the baseline's build, outside any mutant's time limit;
+3. given a coverage command, deletes each report path in the copy, runs the command there with no time limit, and reads the reports it left. Deleting the path first makes the report read the one this run wrote: a report under build output stays in the copy from run to run, and a build tool finding it up to date would not write it again. It is the one thing kleks deletes in the copy's build output, and never outside the copy: a report path a link leads out of the copy deletes nothing and exits 1 (see [The copy](#the-copy)). When the command fails, kleks prints its last lines as for a failed baseline (`kleks: the coverage command failed, exit code 1; its last lines:`) and exits 1; when a report path holds no report it reads, `kleks: the coverage command left no report at <path>`, and exits 1 too. It runs before the baseline, so a coverage run that rebuilds the module its own way is built back by the baseline's build, outside any mutant's time limit. When the report leaves no mutant to run, the run ends here, with exit 0;
 4. runs the build command, then the test command, on the unmutated copy, with no time limit. When either fails, kleks prints its last 20 lines on standard error, with the copy's paths replaced by the project's, and exits 1:
 
    ```
    kleks: the test command failed before any mutant, exit code 1; its last lines:
    ```
-5. for each mutant, one at a time, unless the coverage report lists its line as not run: writes it into the copy's file, runs the build command and, when it passes, the test command, then writes the original bytes back. Before writing, the copy's whole file is compared with the bytes parsed; when the project changed in between, the file's mutants are left out with `kleks: <file> changed since it was read; its mutants are left out`;
+5. for each mutant, one at a time, unless it is [not reached](#skipping-what-no-test-reaches): writes it into the copy's file, runs the build command and, when it passes, the test command, then writes the original bytes back. Before writing, the copy's whole file is compared with the bytes parsed; when the project changed in between, the file's mutants are left out with `kleks: <file> changed since it was read; its mutants are left out`;
 6. runs the build command and the test command once more on the unmutated copy, with no time limit (the closing baseline), which also leaves the copy's binaries those of the project. A mutant stopped at its time limit in the middle of a build can leave the build output damaged, and every later mutant would then read `did not compile` or killed. When the closing baseline fails, kleks prints the command's last lines, then says so, then the summary, and exits 1. The lines already printed stand, since damaged output fails a mutant and never passes one; the counts of killed and did not compile are not to be trusted:
 
    ```
@@ -194,6 +187,7 @@ did not compile  core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.
 - `survived`: the build and the tests passed with the mutant. A test may be missing, or the mutant may behave as the original does.
 - `timed out`: the mutant's build and tests passed the time limit. The limit may be too short.
 - `did not compile`: the build command failed. Usually the compiler rejects the change; a build that fails for another reason, such as a lost network, shows here too.
+- `not reached`, only with a coverage command: no test ran the function's mutants, so none was built or tested. One line per function, `not reached      <file>:<line>  <N> mutants  <function>`; see [Skipping what no test reaches](#skipping-what-no-test-reaches).
 
 Killed mutants, those whose tests failed, are not printed. The summary on standard error counts them, after the functions read and those with no mutant as `--list` counts them (this recorded run is from before the summary counted functions):
 
@@ -201,7 +195,50 @@ Killed mutants, those whose tests failed, are not printed. The summary on standa
 kleks: 12 files, 15 mutants, 7 did not compile, 6 killed, 0 timed out, 2 survived, longest 6.77s, 50.71s
 ```
 
-then the files left out by cause (`left out: 1 test code`) and the mutants left out as their file changed (`2 mutants left out as their file changed`), when there are any, and the time of the whole run. With no mutant selected, kleks says `kleks: no mutant selected`, makes no copy and runs no command.
+with a coverage command, the mutants not reached (`2 not reached`) and, when there are any, the files the report does not hold (`1 file in no report`), then the files left out by cause (`left out: 1 test code`) and the mutants left out as their file changed (`2 mutants left out as their file changed`), when there are any, and the time of the whole run. `longest` is left out when no mutant was built, as when none was reached or every file changed. With no mutant selected, kleks says `kleks: no mutant selected`, makes no copy and runs no command.
+
+### Skipping what no test reaches
+
+A mutant on a line no test runs survives whatever the tests check, and says only what a coverage report says. Given `--coverage-command` and `--coverage-report`, kleks runs the module's tests with coverage before the mutants and neither builds nor tests the mutants no test reaches, so a survivor means a test ran its line and none noticed the change. Without the two options, a run builds and tests every mutant.
+
+- `--coverage-command "<command>"` runs the tests the test command runs, with coverage switched on, and writes a report. It runs through a shell in the root of the copy, with no time limit, once the copy is up to date and before the opening baseline (step 3 of the run above). It runs only in a run with a mutant to run, never under `--list`, which lists every mutant, reached or not.
+- `--coverage-report <path>` says where the command leaves its report: a file or folder relative to the current directory and inside it, given once per path. A folder is read whole, a line counting as run when any report in it says so. kleks reads Kover's and JaCoCo's XML, told by content, not by name. Each path is deleted in the copy before the command runs, so the report read is the one this run wrote, never one left there before.
+- The command must run the module's tests and no more: with more, a line only another test reaches reads as run, and its mutants survive as without the options. kleks cannot check that the two commands run the same tests. See [Android](#android) for the commands that worked.
+
+Which mutants run, by the first line of each mutant's change:
+
+- its line is in the report: the mutant runs when the line ran, and is not reached when it did not;
+- its line is not in the report, as a constant alone on a line of a longer expression can be: the mutant runs when any line of its function ran, and is not reached when none did. In doubt a mutant runs: one run for nothing costs a build, one wrongly skipped hides a gap;
+- its file is in no report, while the report holds another file of the same language under the paths named: not reached, and the summary counts the file (`1 file in no report`), so a coverage command for another module than the paths name does not pass in silence. The other file is looked for among every file under the paths, before `--changed` or `--changed-functions` narrows them, so one edited file no test reaches is not reached, although it is the only file left;
+- the report names its file in a way that fits more than one file under the paths, as Kover's package folder and file name do for one file in two source sets or two modules named together: the report cannot tell which file a line belongs to, and every mutant of the file runs;
+- the report holds no file of the language under the paths named: every mutant of that language runs, and one line on standard error says so, `kleks: the coverage report holds no Kotlin file under the paths named; their mutants are built and tested`.
+
+A function with mutants and none of them reached prints one line on standard output, where its mutants' lines would come, with its first line as the place and its number of mutants where the change goes:
+
+```
+not reached      core/src/main/java/com/felipearpa/tyche/core/type/Email.kt:20  2 mutants  isValid
+did not compile  core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.kt:40:26  == to !=  ofTrendGroup
+```
+
+(from the run with coverage on tyche's `core` in [Android](#android))
+
+A function with some mutants reached and some not prints no such line: the reached ones run and print as usual, the others are only counted in the summary (`2 not reached`). A branch no test enters, inside a function a test calls, is then only a number; dreck shows such a function as partly covered. Coverage is per line: where part of a line ran, such as the right side of `&&`, a mutant in the part that did not run still runs and survives.
+
+When no mutant is reached, kleks prints the `not reached` lines, says `kleks: no mutant was reached by the coverage command; no baseline and no mutant was run`, runs no baseline and exits 0.
+
+A run with the options exits 1, before any mutant, when:
+
+- one option is given without the other, or a report path lies outside the current directory; nothing is copied and no command runs:
+
+  ```
+  kleks: --coverage-command and --coverage-report go together; missing: --coverage-report
+  kleks: --coverage-report needs a file or folder inside the current directory, not ../report.xml
+  ```
+- the coverage command fails: its last 20 lines follow `kleks: the coverage command failed, exit code 1; its last lines:`, with the copy's paths made the project's;
+- the coverage command leaves no report at a report path, `kleks: the coverage command left no report at <path>`, or leaves one kleks cannot parse;
+- a link on the way to a report path leads out of the copy (see [The copy](#the-copy)).
+
+Deleting the report path is the one thing kleks deletes in the copy's build output, never in the project, so a run with a coverage command, however it ends, leaves the project's files, build output and `git status` as they were. The coverage run costs about one more run of the module's tests at the start of every run with a mutant to run.
 
 ### Stopping a run
 
@@ -260,6 +297,7 @@ deletes the copy of the current directory, `kleks: deleted the copy <path>`, or 
   | Swift package, in `iOS/` | `cd Core && xcodebuild build-for-testing -scheme Core -destination '<simulator>' -derivedDataPath "$PWD/DerivedData" -packageCachePath "$PWD/DerivedData/PackageCache" -quiet` | `cd Core && xcodebuild test-without-building -scheme Core -destination '<simulator>' -derivedDataPath "$PWD/DerivedData" -quiet` | 120 |
 
   Each was proven on one tyche module, with the times in its section.
+- With a coverage command, `survived` and `not reached` ask for different things. `survived`: a test runs this line and misses the change, so strengthen that test until it fails with the change, or decide the change behaves as the original. `not reached`: no test runs this function at all, so write one that calls it and run kleks again; its mutants then run. Prefer giving a coverage command: without it, a survivor may be either.
 - Read a survivor as a question, not a defect: would any test notice this change? Open the line, apply the change in your head, and either write the test that fails with it, or decide the change behaves as the original does (an equivalent mutant, such as `<` to `<=` where both sides are never equal) and leave it. A survivor in code no test was meant to reach, or one only another module's tests would catch, is a gap in the tests run, not in the code. kleks exits 0 either way: it is a diagnostic, never a gate.
 - Give each run the commands of the one module its paths belong to, from the platform's section below: [Android](#android), [the F# backend](#the-f-backend) and [a Swift package](#a-swift-package). Both commands must build or test that module only, and the test command must run the tests every time it is called.
 
@@ -306,7 +344,7 @@ kleks core \
 - `koverXmlReportDebug` runs the module's debug unit tests, the ones the test command runs, and writes `reportDebug.xml`. `koverXmlReport` would build and test every build variant, and tyche's root `:koverXmlReport` every module's tests, so lines only another module's tests reach would read as run.
 - The report lies in the copy's build output, where it stays from run to run; kleks deletes it before the command, and Gradle writes it again although nothing else changed.
 
-Measured on `core` on 2026-11-27, Kover 0.9.10, Gradle's daemon warm: the run ends `kleks: 12 files, 15 mutants, 18 functions, 12 with no mutant, 7 did not compile, 6 killed, 0 timed out, 0 survived, 2 not reached, longest 5.10s, 68.55s` the first time and in 41.60s the second. The 2 mutants not reached are those of `Email.isValid`, which no test of `core` calls, and no build is started for them; without the options they are the run's 2 survivors. A second run with nothing changed found no report at the path when its command started and read the one that command wrote. The lines of the `inline` function `CursorPage.map`, which `CursorPageTest` calls, read as ran in the report. The clone's `git status` was the same after both runs.
+Measured on `core` on 2026-11-27, Kover 0.9.10, Gradle's daemon warm: the run ends `kleks: 12 files, 15 mutants, 18 functions, 12 with no mutant, 7 did not compile, 6 killed, 0 timed out, 0 survived, 2 not reached, longest 5.10s, 68.55s` the first time and in 41.60s the second. The 2 mutants not reached are those of `Email.isValid`, which no test of `core` calls, and no build is started for them; the run prints `not reached      core/src/main/java/com/felipearpa/tyche/core/type/Email.kt:20  2 mutants  isValid` for them (checked again on 2026-11-27 with this line: same counts, 43.60s), and without the options they are the run's 2 survivors. After one line of `isValid` is edited, the same run with `--changed-functions` prints that line, says `kleks: no mutant was reached by the coverage command; no baseline and no mutant was run` and exits 0 in 2.9s. A second run with nothing changed found no report at the path when its command started and read the one that command wrote. The lines of the `inline` function `CursorPage.map`, which `CursorPageTest` calls, read as ran in the report. The clone's `git status` was the same after both runs.
 
 Stopping was checked on the same module, on 2026-11-26, with `Email.kt`'s 2 mutants: with `--timeout 0.8`, which falls during the build command, and with `--timeout 2.5`, which falls during the test command, both mutants print `timed out`, the closing baseline passes and the run exits 0. Killing the `gradlew` client stops the build the Gradle daemon runs for it, test JVMs included; no process is left in a group kleks started; what stays is the Gradle daemon and the Kotlin compile daemon it started, which leave the group, as after any Gradle build. After `kill -9` on kleks in the middle of a mutant's tests, the next run stopped the test command left running, put back the mutated file, and gave the same 15-mutant result. `./gradlew :core:testDebugUnitTest --rerun` run in the project while kleks ran on `core` passed its 19 tests, and kleks's result was unchanged; Gradle started a second daemon for it, as it does for any build started while its daemon is busy.
 
@@ -410,8 +448,8 @@ Only code inside a function is mutated, so every mutant has a function to be rep
 
 ## Exit codes
 
-- `0`: the listing or the run finished, also when mutants survived or no mutant was selected.
-- `1`: a bad option, which prints the reason and the help on standard error; a run without `--build-command`, `--test-command` or `--timeout`; no path, a path that does not exist or lies outside the current directory; a language's parser that cannot be loaded (its first download needs the network); a build or test command that fails on the unmutated copy, before any mutant or after the last one; a coverage command that fails, leaves no report at a report path, or leaves one that cannot be parsed; a report path a link leads out of the copy; a copy another run holds; or git failing for `--changed` or `--changed-functions`, outside a git repository for one.
+- `0`: the listing or the run finished, also when mutants survived, no mutant was selected, or no mutant was reached.
+- `1`: a bad option, which prints the reason and the help on standard error; a run without `--build-command`, `--test-command` or `--timeout`; no path, a path that does not exist or lies outside the current directory; a language's parser that cannot be loaded (its first download needs the network); a build or test command that fails on the unmutated copy, before any mutant or after the last one; `--coverage-command` without `--coverage-report` or the reverse, or a coverage report path outside the current directory; a coverage command that fails, leaves no report at a report path, or leaves one that cannot be parsed; a report path a link leads out of the copy; a copy another run holds; or git failing for `--changed` or `--changed-functions`, outside a git repository for one.
 - `128` plus the signal's number: the run was stopped by an interrupt or a termination signal, after stopping the command it was running.
 
 ## Adding a language
