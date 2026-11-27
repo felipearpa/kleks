@@ -1,7 +1,7 @@
 import pytest
 
 from kleks.cli import run
-from helpers import commit_all, kover, write
+from helpers import cobertura, commit_all, kover, write
 
 
 def listed(capsys, *args):
@@ -464,6 +464,33 @@ def test_mutant_on_a_line_that_did_not_run_is_neither_built_nor_tested(project, 
     assert out == ["survived         orders/Orders.si:2:8  + to -  kept", "survived         orders/Orders.si:3:8  + to -  idle"]
     assert "idle e - f" in log.read_text()
     assert "not reached" not in err[0]
+
+
+def test_results_folder_left_from_before_the_command_is_not_read(project, home, capsys, tmp_path):
+    # As `dotnet test` does, each coverage run adds a folder of its own beside those of the runs before it.
+    write(project, "orders/Orders.si", "total a + b\nkept c + d\n")
+    log = tmp_path / "log"
+    marker = tmp_path / "second"
+    first = leaves("results/one/r.cobertura.xml", cobertura({"orders/Orders.si": {1: 3, 2: 3}}))
+    second = leaves("results/two/r.cobertura.xml", cobertura({"orders/Orders.si": {1: 3, 2: 0}}))
+    coverage = f"if [ -e {marker} ]; then {second}; else touch {marker} && {first}; fi"
+    args = [
+        "--build-command", f"cat orders/Orders.si >> {log}", "--test-command", "grep -q 'a + b' orders/Orders.si",
+        "--timeout", "30", "--build-output", "results", "--coverage-command", coverage, "--coverage-report", "results", "orders",
+    ]
+
+    code, out, err = ran(capsys, *args)
+
+    assert (code, out) == (0, ["survived         orders/Orders.si:2:8  + to -  kept"])
+    assert "kept c - d" in log.read_text()
+
+    log.unlink()
+    code, out, err = ran(capsys, *args)
+
+    # Line 2 ran only in the folder of the first run, which the copy keeps as build output.
+    assert (code, out) == (0, ["not reached      orders/Orders.si:2  1 mutant  kept"])
+    assert "kept c - d" not in log.read_text()
+    assert ", 0 survived, 1 not reached, longest " in err[0]
 
 
 def test_report_path_through_a_link_out_of_the_copy_deletes_nothing_and_exits_1(project, home, capsys, tmp_path):

@@ -55,3 +55,22 @@ def kover(sources: dict[str, dict[int, int]]) -> str:
         for package, files in packages.items()
     )
     return f'<?xml version="1.0" ?>\n<report name="Kover Gradle Plugin XML report for :core">{body}</report>'
+
+
+def cobertura(files: dict[str, dict[int, int]], more: dict[str, dict[int, int]] | None = None) -> str:
+    """A Cobertura report, byte-order mark first, as `dotnet test` writes it: `files` maps a path to each line's hits;
+    `more` adds a second class per file, as a closure of a function gets."""
+
+    def classes(found: dict[str, dict[int, int]], suffix: str) -> str:
+        return "".join(
+            f'<class name="Demo.Board{suffix}" filename="{path}"><methods/><lines>'
+            + "".join(f'<line number="{number}" hits="{hits}" branch="False" />' for number, hits in lines.items())
+            + "</lines></class>"
+            for path, lines in found.items()
+        )
+
+    body = classes(files, "") + classes(more or {}, "/choose@3")
+    return (
+        '\ufeff<?xml version="1.0" encoding="utf-8"?>\n<coverage><packages><package name="Demo">'
+        f"<classes>{body}</classes></package></packages></coverage>"
+    )

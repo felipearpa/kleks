@@ -1,4 +1,4 @@
-# Adapted from dreck's src/dreck/coverage.py: telling a report by its content, loading every report under a path, and matching a report's path to a source file; the reader of per-line records in JaCoCo's and Kover's XML is new.
+# Adapted from dreck's src/dreck/coverage.py: telling a report by its content, its Cobertura and LCOV readers without their branch counts, loading every report under a path, and matching a report's path to a source file; the reader of per-line records in JaCoCo's and Kover's XML is new.
 """Read the reports the coverage command left in the copy, and tell whether a line ran.
 
 A report is told by its content, not its name. Its paths are the copy's,
@@ -12,7 +12,7 @@ import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from urllib.parse import unquote
 
 
@@ -179,6 +179,12 @@ def _select_key(keys: list[str], path: str, copy: Path, sources: list[tuple[str,
     return _reverse(normals, spellings, sources)
 
 
+def _mark(lines: Lines, number: int, ran: bool) -> None:
+    """A line ran when any record of it, in one report or several, says it ran."""
+
+    lines[number] = lines.get(number, False) or ran
+
+
 _DOCTYPE = re.compile(r"<!DOCTYPE[^>]*>", re.IGNORECASE)
 
 
@@ -196,20 +202,87 @@ def read_jacoco(text: str) -> dict[str, Lines]:
             lines = found.setdefault(f"{folder}/{name}" if folder else name, {})
             for line in source.iter("line"):
                 number = int(line.get("nr") or "0")
-                lines[number] = lines.get(number, False) or int(line.get("ci") or "0") > 0
+                _mark(lines, number, int(line.get("ci") or "0") > 0)
+    return found
+
+
+_DA = re.compile(r"DA:(\d+),(\d+)")
+
+
+def read_lcov(text: str, copy: Path) -> dict[str, Lines]:
+    """Each `SF:` record's lines, keyed as `_key_in` keys the path it names; a record lacking `end_of_record` is kept.
+
+    A line ran when its `DA` hits are above 0; a record outside the copy is read and dropped.
+    """
+
+    found: dict[str, Lines] = {}
+    current: Lines | None = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("SF:"):
+            key = _key_in(line[3:], copy)
+            current = None if key is None else found.setdefault(key, {})
+        elif line == "end_of_record":
+            current = None
+        elif current is not None and (hit := _DA.match(line)):
+            _mark(current, int(hit[1]), int(hit[2]) > 0)
+    return found
+
+
+def _key_in(filename: str, copy: Path) -> str | None:
+    """A report path relative to `copy`, so every report, in any format, spells one file alike.
+
+    An absolute path outside the copy, such as a framework library's build
+    paths, is dropped, and so is a Windows path with a drive. A relative path
+    is kept as written.
+    """
+
+    if PureWindowsPath(filename).drive:
+        return None
+    path = Path(normalize_path(filename))
+    if not path.is_absolute():
+        return path.as_posix()
+    for candidate in (path, path.resolve()):
+        for root in (copy, copy.resolve()):
+            try:
+                return candidate.relative_to(root).as_posix()
+            except ValueError:
+                continue
+    return None
+
+
+def read_cobertura(text: str, copy: Path) -> dict[str, Lines]:
+    """Each file's lines in a Cobertura report, keyed by its path relative to `copy`, the classes that name one file merged.
+
+    A line ran when its hits are above 0 under any class.
+    """
+
+    found: dict[str, Lines] = {}
+    for class_node in ET.fromstring(text.lstrip("\ufeff")).iter("class"):
+        key = _key_in(class_node.get("filename", ""), copy)
+        if key is None:
+            continue
+        lines = found.setdefault(key, {})
+        for line in class_node.iter("line"):
+            _mark(lines, int(line.get("number") or "0"), int(line.get("hits") or "0") > 0)
     return found
 
 
 _XML_PROLOG = re.compile(r"\s*(?:<\?.*?\?>|<!--.*?-->|<!DOCTYPE[^>]*>|\s)*<([\w.:-]+)", re.DOTALL)
+_LCOV_SOURCE = re.compile(r"^\s*SF:", re.MULTILINE)
 _HEAD_BYTES = 4096
+# Each reader takes a report's text and the copy it was made in.
+Reader = Callable[[str, Path], dict[str, Lines]]
 # Each format: its name in messages and its reader.
-_FORMATS: dict[str, tuple[str, Callable[[str], dict[str, Lines]]]] = {
-    "jacoco": ("JaCoCo or Kover", read_jacoco),
+_FORMATS: dict[str, tuple[str, Reader]] = {
+    "cobertura": ("Cobertura", read_cobertura),
+    "jacoco": ("JaCoCo or Kover", lambda text, _copy: read_jacoco(text)),
+    "lcov": ("LCOV", read_lcov),
 }
-_XML_ROOTS = {"report": "jacoco"}
+_XML_ROOTS = {"coverage": "cobertura", "report": "jacoco"}
 
 
-def _format(path: Path) -> tuple[str, Callable[[str], dict[str, Lines]]] | None:
+def _format(path: Path) -> tuple[str, Reader] | None:
     """The format of a file, told from its first bytes, not its name."""
 
     try:
@@ -221,6 +294,8 @@ def _format(path: Path) -> tuple[str, Callable[[str], dict[str, Lines]]] | None:
     if root is not None:
         found = _XML_ROOTS.get(root.group(1))
         return None if found is None else _FORMATS[found]
+    if _LCOV_SOURCE.search(head):
+        return _FORMATS["lcov"]
     return None
 
 
@@ -231,12 +306,10 @@ def _files_in(path: Path) -> list[Path]:
 
 
 def _merge(into: dict[str, Lines], found: dict[str, Lines]) -> None:
-    """A line ran when any report says it ran."""
-
     for key, lines in found.items():
         record = into.setdefault(key, {})
         for number, ran in lines.items():
-            record[number] = record.get(number, False) or ran
+            _mark(record, number, ran)
 
 
 def load(reports: list[str], copy: Path, paths: list[str]) -> Reports:
@@ -254,7 +327,7 @@ def load(reports: list[str], copy: Path, paths: list[str]) -> Reports:
                 continue
             label, reader = found
             try:
-                _merge(files, reader(file.read_text(encoding="utf-8", errors="replace")))
+                _merge(files, reader(file.read_text(encoding="utf-8", errors="replace"), copy))
             except (ET.ParseError, OSError, ValueError) as exc:
                 where = file.relative_to(copy).as_posix()
                 raise ReportError(f"the coverage report {where} is not a {label} report kleks can read: {exc}") from exc
