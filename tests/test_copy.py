@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 import pytest
 
 from kleks.cli import run
-from kleks.copy import copy_of, update
+from kleks.copy import OutsideCopy, clear, copy_of, update
 from kleks.lock import hold, path_of
 from kleks.discover import output as discovered
 from helpers import write
@@ -227,6 +227,37 @@ def test_each_language_output_and_a_named_one_are_left_out(trees):
     assert kept.read_text() == "copy's restore\n"
     assert kept.stat().st_mtime == OLD
     assert session.stat().st_mtime == OLD
+
+
+def test_clear_deletes_only_the_report_paths(tmp_path):
+    copy = tmp_path / "copy"
+    write(copy, "core/build/reports/kover/reportDebug.xml", "<report/>")
+    write(copy, "core/build/reports/kover/reportRelease.xml", "<report/>")
+    write(copy, "core/build/classes/Orders.class", "built")
+    write(copy, "results/one/report.xml", "<report/>")
+    write(copy, "results/two/report.xml", "<report/>")
+    write(copy, "resultsKept/report.xml", "<report/>")
+
+    clear(copy, ["core/build/reports/kover/reportDebug.xml", "results", "missing/report.xml"])
+
+    assert sorted(path.relative_to(copy).as_posix() for path in copy.rglob("*") if path.is_file()) == [
+        "core/build/classes/Orders.class",
+        "core/build/reports/kover/reportRelease.xml",
+        "resultsKept/report.xml",
+    ]
+
+
+def test_clear_refuses_a_path_a_link_leads_out_of_the_copy_and_deletes_nothing(tmp_path):
+    copy = tmp_path / "copy"
+    kept = write(copy, "out/report.xml", "<report/>")
+    shared = write(tmp_path, "shared/r.xml", "someone else's report")
+    (copy / "reports").symlink_to(shared.parent)
+
+    with pytest.raises(OutsideCopy):
+        clear(copy, ["out/report.xml", "reports/r.xml"])
+
+    assert shared.read_text() == "someone else's report"
+    assert kept.exists()
 
 
 def forgot(capsys, *args):

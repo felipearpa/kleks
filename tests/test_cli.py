@@ -1,7 +1,7 @@
 import pytest
 
 from kleks.cli import run
-from helpers import write
+from helpers import kover, write
 
 
 def listed(capsys, *args):
@@ -347,3 +347,147 @@ def test_closing_baseline_puts_the_original_build_back(project, home, capsys):
     assert code == 0
     (copy,) = [path for path in home.rglob("project") if path.is_dir()]
     assert (copy / "built").read_text() == "total a + b\n"
+
+
+@pytest.mark.parametrize(
+    "given, missing",
+    [
+        (["--coverage-command", "true"], "--coverage-report"),
+        (["--coverage-report", "report.xml"], "--coverage-command"),
+    ],
+)
+def test_coverage_option_alone_exits_1(project, home, capsys, given, missing):
+    write(project, "orders/Orders.si", "total a + b\n")
+
+    code, out, err = ran(capsys, *RUN, *given, "orders")
+
+    assert (code, out) == (1, [])
+    assert err == [f"kleks: --coverage-command and --coverage-report go together; missing: {missing}"]
+    assert not home.exists()
+
+
+@pytest.mark.parametrize("report", ["..", "../report.xml", "/elsewhere/report.xml", "."])
+def test_coverage_report_outside_the_current_directory_exits_1(project, home, capsys, report):
+    write(project, "orders/Orders.si", "total a + b\n")
+
+    code, out, err = ran(capsys, *RUN, "--coverage-command", "true", "--coverage-report", report, "orders")
+
+    assert (code, out) == (1, [])
+    assert err == [f"kleks: --coverage-report needs a file or folder inside the current directory, not {report}"]
+    assert not home.exists()
+
+
+def leaves(report: str, text: str) -> str:
+    """A shell command that writes `text` at `report`, in the copy."""
+
+    return f"mkdir -p $(dirname {report}) && printf '%s' '{text}' > {report}"
+
+
+def test_coverage_command_runs_before_the_baseline_on_a_fresh_report_path(project, home, capsys, tmp_path):
+    write(project, "orders/Orders.si", "total a + b\n")
+    # An old report in the project, which the copy takes: the command must not find it.
+    write(project, "out/report.xml", "stale")
+    log = tmp_path / "log"
+    coverage = f"test ! -e out/report.xml && echo coverage >> {log} && " + leaves("out/report.xml", kover({"orders/Orders.si": {1: 3}}))
+    build = f"echo build >> {log}"
+    test = f"echo test >> {log}; grep -q 'a + b' orders/Orders.si"
+
+    code, out, err = ran(
+        capsys, "--build-command", build, "--test-command", test, "--timeout", "30",
+        "--coverage-command", coverage, "--coverage-report", "out/report.xml", "orders",
+    )
+
+    assert (code, out) == (0, [])
+    assert log.read_text().splitlines() == ["coverage", "build", "test", "build", "test", "build", "test"]
+    assert err[0].startswith("kleks: 1 file, 1 mutant, 1 function, 0 with no mutant, 0 did not compile, 1 killed, ")
+    assert (project / "out/report.xml").read_text() == "stale"
+
+
+def test_failing_coverage_command_prints_the_project_paths_and_exits_1(project, home, capsys, tmp_path):
+    write(project, "orders/Orders.si", "total a + b\n")
+    log = tmp_path / "log"
+    fails = "echo first; echo \"error in $PWD/orders/Orders.si\"; exit 3"
+
+    code, out, err = ran(
+        capsys, "--build-command", f"echo build >> {log}", "--test-command", "true", "--timeout", "30",
+        "--coverage-command", fails, "--coverage-report", "out/report.xml", "orders",
+    )
+
+    assert (code, out) == (1, [])
+    assert err == [
+        "kleks: the coverage command failed, exit code 3; its last lines:",
+        "first",
+        f"error in {project}/orders/Orders.si",
+    ]
+    assert not log.exists()
+
+
+@pytest.mark.parametrize("left", ["", "notes"])
+def test_coverage_command_leaving_no_report_exits_1(project, home, capsys, tmp_path, left):
+    write(project, "orders/Orders.si", "total a + b\n")
+    log = tmp_path / "log"
+    command = leaves("out/report.xml", left) if left else "true"
+
+    code, out, err = ran(
+        capsys, "--build-command", f"echo build >> {log}", "--test-command", "true", "--timeout", "30",
+        "--coverage-command", command, "--coverage-report", "out/report.xml", "orders",
+    )
+
+    assert (code, out) == (1, [])
+    assert err == ["kleks: the coverage command left no report at out/report.xml"]
+    assert not log.exists()
+
+
+def test_mutant_on_a_line_that_did_not_run_is_neither_built_nor_tested(project, home, capsys, tmp_path):
+    # `kept` ran and survives; `idle` did not run.
+    write(project, "orders/Orders.si", "total a + b\nkept c + d\nidle e + f\n")
+    log = tmp_path / "log"
+    report = kover({"orders/Orders.si": {1: 3, 2: 3, 3: 0}})
+    build = f"cat orders/Orders.si >> {log}"
+    test = "grep -q 'a + b' orders/Orders.si"
+    commands = ["--build-command", build, "--test-command", test, "--timeout", "30"]
+
+    code, out, err = ran(
+        capsys, *commands, "--coverage-command", leaves("out/report.xml", report), "--coverage-report", "out/report.xml", "orders"
+    )
+
+    assert (code, out) == (0, ["survived         orders/Orders.si:2:8  + to -  kept"])
+    assert "idle e - f" not in log.read_text()
+    assert err[0].startswith(
+        "kleks: 1 file, 3 mutants, 3 functions, 0 with no mutant, 0 did not compile, 1 killed, 0 timed out, 1 survived, 1 not reached, longest "
+    )
+
+    log.unlink()
+    code, out, err = ran(capsys, *commands, "orders")
+
+    assert out == ["survived         orders/Orders.si:2:8  + to -  kept", "survived         orders/Orders.si:3:8  + to -  idle"]
+    assert "idle e - f" in log.read_text()
+    assert "not reached" not in err[0]
+
+
+def test_report_path_through_a_link_out_of_the_copy_deletes_nothing_and_exits_1(project, home, capsys, tmp_path):
+    write(project, "orders/Orders.si", "total a + b\n")
+    shared = write(tmp_path, "shared/r.xml", "someone else's report")
+    (project / "reports").symlink_to(shared.parent)
+    log = tmp_path / "log"
+
+    code, out, err = ran(
+        capsys, "--build-command", f"echo build >> {log}", "--test-command", "true", "--timeout", "30",
+        "--coverage-command", f"echo coverage >> {log}", "--coverage-report", "reports/r.xml", "orders",
+    )
+
+    assert (code, out) == (1, [])
+    assert err == ["kleks: --coverage-report reports/r.xml leads out of the copy through a link; nothing was deleted"]
+    assert shared.read_text() == "someone else's report"
+    assert not log.exists()
+
+
+def test_list_says_it_ignores_the_options_only_a_run_uses(project, home, capsys):
+    write(project, "orders/Orders.si", "total a + b\n")
+
+    code, out, err = listed(capsys, "--build-command", "true", "--coverage-command", "true", "orders")
+
+    assert (code, out) == (0, ["orders/Orders.si:1:9  + to -  total"])
+    assert err[0] == "kleks: --list starts no command; ignored: --build-command, --coverage-command"
+    assert err[1].startswith("kleks: 1 file, 1 mutant, ")
+    assert not home.exists()

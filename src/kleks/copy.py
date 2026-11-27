@@ -137,6 +137,30 @@ def _same(one: Path, other: Path) -> bool:
     return one.stat().st_size == other.stat().st_size and one.read_bytes() == other.read_bytes()
 
 
+def clear(copy: Path, reports: list[str]) -> None:
+    """Delete each report path in `copy`, so the report read is the one the coverage command writes next.
+
+    The one place kleks deletes inside the copy's build output: a report there
+    stays from run to run, and a build tool finding it up to date would not
+    write it again.
+
+    A link on the way to a report path can lead out of the copy, since only
+    links into the project are rewritten: every path is checked before any is
+    deleted, and OutsideCopy names the first that leads out.
+    """
+
+    inside = copy.resolve()
+    for report in reports:
+        if not (copy / report).parent.resolve().is_relative_to(inside):
+            raise OutsideCopy(report)
+    for report in reports:
+        delete_tree(copy / report)
+
+
+class OutsideCopy(Exception):
+    """A report path a link leads out of the copy."""
+
+
 # Adapted from mutator's src/mutator/workers.py (0BSD): delete_tree.
 def delete_tree(path: Path, attempts: int = 20, sleep: Callable[[float], None] = time.sleep) -> None:
     """Remove a file, link or folder, never following a link.
