@@ -3,7 +3,8 @@
 
 A report is told by its content, not its name. Its paths are the copy's,
 since the command ran there: each source file is looked up by its path in
-the copy, never by the project's.
+the copy, never by the project's. Xcode derived data is not searched for
+reports: its profiles are converted by `llvm`.
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from urllib.parse import unquote
+
+from kleks import llvm
 
 
 class ReportError(Exception):
@@ -315,11 +318,15 @@ def _merge(into: dict[str, Lines], found: dict[str, Lines]) -> None:
 def load(reports: list[str], copy: Path, paths: list[str]) -> Reports:
     """Every report under the report paths, each relative to `copy`, for the source files at `paths`, relative to it too.
 
-    Raises ReportError for a report path that holds no report, and for a report that cannot be parsed.
+    Raises ReportError for a report path that holds no report, for a report
+    that cannot be parsed, and for Xcode derived data that cannot be converted.
     """
 
     files: dict[str, Lines] = {}
     for report in reports:
+        if llvm.is_derived_data(copy / report):
+            _merge(files, _converted(report, copy, paths))
+            continue
         reached = False
         for file in _files_in(copy / report):
             found = _format(file)
@@ -335,3 +342,20 @@ def load(reports: list[str], copy: Path, paths: list[str]) -> Reports:
         if not reached:
             raise ReportError(f"the coverage command left no report at {report}")
     return Reports(files, copy, source_parts(paths, copy))
+
+
+def _converted(report: str, copy: Path, paths: list[str]) -> dict[str, Lines]:
+    """Not searched: the package checkouts in derived data can hold files that read as reports."""
+
+    if not llvm.has_profiles(copy / report):
+        raise ReportError(f"the coverage command left no report at {report}")
+    try:
+        counts = llvm.read(copy / report, [copy / path for path in paths])
+    except llvm.ConversionError as exc:
+        raise ReportError(f"the coverage report {report} is Xcode derived data kleks cannot convert: {exc}") from exc
+    found: dict[str, Lines] = {}
+    for path, hits in counts.items():
+        key = _key_in(path, copy)
+        if key is not None:
+            found[key] = {number: count > 0 for number, count in hits.items()}
+    return found

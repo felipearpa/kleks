@@ -510,6 +510,30 @@ def test_report_path_through_a_link_out_of_the_copy_deletes_nothing_and_exits_1(
     assert not log.exists()
 
 
+def test_derived_data_loses_only_its_profiles(project, home, capsys, tmp_path):
+    # As `xcodebuild -derivedDataPath out/DerivedData` does, the coverage run writes a profile beside the build it keeps.
+    write(project, "orders/Orders.si", "total a + b\n")
+    log = tmp_path / "log"
+    derived = "out/DerivedData/Build"
+    product = f"{derived}/Products/Debug-iphonesimulator/OrdersTests.xctest/OrdersTests"
+    coverage = (
+        f"(test -e {derived}/ProfileData/OLD/Coverage.profdata && echo old profile; test -e {product} && echo product) >> {log}"
+        f" ; mkdir -p {derived}/ProfileData/OLD $(dirname {product})"
+        f" && echo profile > {derived}/ProfileData/OLD/Coverage.profdata && echo binary > {product}"
+        f" && echo command >> {log} && false"
+    )
+    args = [
+        "--build-command", "true", "--test-command", "true", "--timeout", "30", "--build-output", "out",
+        "--coverage-command", coverage, "--coverage-report", "out/DerivedData", "orders",
+    ]
+
+    ran(capsys, *args)
+    ran(capsys, *args)
+
+    # The second command found the first one's product, and not its profile.
+    assert log.read_text().splitlines() == ["command", "product", "command"]
+
+
 def test_list_says_it_ignores_the_options_only_a_run_uses(project, home, capsys):
     write(project, "orders/Orders.si", "total a + b\n")
 

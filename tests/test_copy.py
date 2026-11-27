@@ -247,6 +247,58 @@ def test_clear_deletes_only_the_report_paths(tmp_path):
     ]
 
 
+def test_clear_deletes_only_derived_data_profiles(tmp_path):
+    copy = tmp_path / "copy"
+    write(copy, "Core/DerivedData/Build/ProfileData/B2F2EDFE/Coverage.profdata", "profile")
+    write(copy, "Core/DerivedData/Build/ProfileData/B2F2EDFE/default.profraw", "raw")
+    write(copy, "Core/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests", "binary")
+    write(copy, "Core/DerivedData/Build/Intermediates.noindex/Core.build/Ulid.o", "object")
+    write(copy, "Core/DerivedData/SourcePackages/checkouts/Lib/Package.swift", "manifest")
+    write(copy, "Core/Sources/Core/Ulid.swift", "source")
+
+    clear(copy, ["Core/DerivedData"])
+
+    assert sorted(path.relative_to(copy).as_posix() for path in copy.rglob("*") if path.is_file()) == [
+        "Core/DerivedData/Build/Intermediates.noindex/Core.build/Ulid.o",
+        "Core/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests",
+        "Core/DerivedData/SourcePackages/checkouts/Lib/Package.swift",
+        "Core/Sources/Core/Ulid.swift",
+    ]
+
+
+def test_clear_keeps_derived_data_without_profiles(tmp_path):
+    copy = tmp_path / "copy"
+    write(copy, "Core/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests", "binary")
+
+    clear(copy, ["Core/DerivedData"])
+
+    assert (copy / "Core/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests").exists()
+
+
+def test_clear_deletes_a_folder_above_derived_data_whole(tmp_path):
+    copy = tmp_path / "copy"
+    write(copy, "out/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests", "binary")
+    write(copy, "out/lcov.info", "SF:a\nend_of_record\n")
+
+    clear(copy, ["out"])
+
+    assert not (copy / "out").exists()
+
+
+def test_clear_refuses_profiles_linked_out_of_the_copy(tmp_path):
+    copy = tmp_path / "copy"
+    product = write(copy, "Core/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests", "binary")
+    kept = write(copy, "out/report.xml", "<report/>")
+    shared = write(tmp_path, "shared/B2F2EDFE/Coverage.profdata", "someone else's profile")
+    (copy / "Core/DerivedData/Build/ProfileData").symlink_to(shared.parent.parent)
+
+    with pytest.raises(OutsideCopy):
+        clear(copy, ["out/report.xml", "Core/DerivedData"])
+
+    assert shared.read_text() == "someone else's profile"
+    assert kept.exists() and product.exists()
+
+
 def test_clear_refuses_a_path_a_link_leads_out_of_the_copy_and_deletes_nothing(tmp_path):
     copy = tmp_path / "copy"
     kept = write(copy, "out/report.xml", "<report/>")
