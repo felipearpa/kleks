@@ -9,15 +9,19 @@ another stays part of it. Other values get no mutant. One node holds a whole
 
 Sites: `+`/`-`, `*`/`/`, `<`/`<=`, `>`/`>=`, `=`/`<>` and `&&`/`||` swapped
 both ways; `not` and a prefix `-` deleted, `|> not` with its pipe;
-`true`/`false` and the integer literals `0`/`1` swapped. Patterns hold no site.
+`true`/`false` and the integer literals `0`/`1` swapped. The condition of
+`if`, `elif` and an arm's `when` forced to `true` and to `false`, of `while`
+to `false`; `Some x` to `None`; a call that is not the last of a sequence
+deleted; a string literal that is not empty to `""`. Patterns and attributes
+hold no site.
 
 Node names are those of the F# grammar shipped in tree-sitter-language-pack
 1.25.2. It reads a binding's `=` as a token of its own and an expression's as
 an `infix_op`, which wraps `+`, `-` and `=` one level deeper. It reads the
 arms after the first of a `match` written on one line as infix expressions
-whose operators include `->` and `|`, patterns and all, so such an
-expression holds no site. A method call's named argument, `T(Count = 1)`, is
-an `=` infix_op too.
+whose operators include `->` and `|`, patterns and all, so such a `match`
+holds no site, its first arm's guard neither. A method call's named
+argument, `T(Count = 1)`, is an `=` infix_op too.
 """
 
 from pathlib import PurePosixPath
@@ -29,6 +33,9 @@ from kleks.treesitter import child, end_line, node_text, parse, start_line
 
 _SWAPS = pairs.SWAPS | pairs.both_ways(("=", "<>"))
 _PATTERNS = {"argument_patterns", "function_declaration_left", "value_declaration_left"}
+_SKIPPED = _PATTERNS | {"attributes"}
+# A byte string, `"…"B`, is a `bytearray`.
+_STRINGS = {"string", "verbatim_string", "triple_quoted_string"}
 _BODIES = {"function_or_value_defn", "method_or_prop_defn"}
 _LAMBDAS = {"fun_expression", "function_expression"}
 _NAME_NODES = ("identifier", "active_pattern", "op_identifier")
@@ -73,6 +80,30 @@ def _not(node) -> bool:
     return node.type == "long_identifier_or_op" and node.text == b"not"
 
 
+def _some(node) -> bool:
+    head = node.children[0]
+    return head.type == "long_identifier_or_op" and head.text == b"Some" and node.named_child_count == 2
+
+
+def _literal(condition) -> bool:
+    inner = _unwrap(condition)
+    return inner is not None and inner.type == "const" and child(inner, "bool") is not None
+
+
+def _call(node) -> bool:
+    """A call, a pipeline into one, or `do` / `do!` of one; a `do` block is no call."""
+
+    if node.type == "do_expression":
+        return _call(node.children[-1])
+    return node.type == "application_expression" or (node.type == "infix_expression" and _op(node) == "|>")
+
+
+def _filled(node) -> bool:
+    # One delimiter off each end, no more: `@""""` holds a quote.
+    quote = b'"""' if node.type == "triple_quoted_string" else b'"'
+    return node.text.lstrip(b"$@").removeprefix(quote).removesuffix(quote) != b""
+
+
 class _Sites:
     def __init__(self, data: bytes, function: Function):
         self.data = data
@@ -83,17 +114,48 @@ class _Sites:
         original = self.data[start:end].decode("utf-8")
         self.found.append(Site(start, end, original, replacement, self.function))
 
+    def force(self, condition, *replacements: str) -> None:
+        if condition is None or _literal(condition):
+            return
+        for replacement in replacements:
+            self.add(condition.start_byte, condition.end_byte, replacement)
+
+    def delete(self, sequence: list) -> None:
+        """The first of a sequence when it is a call; the last, the sequence's value, is never first."""
+
+        first, separator = sequence[0], sequence[1]
+        if not _call(first):
+            return
+        # `a (); b ()` on one line: `a ();` goes, or `; b ()` would be left.
+        end = separator.end_byte if separator.type == ";" and separator.text else first.end_byte
+        self.add(first.start_byte, end, "")
+
     def walk(self, node) -> None:
         stack = [node]
         while stack:
             current = stack.pop()
-            if current.type in _PATTERNS or current.type.endswith("_pattern"):
+            if current.type in _SKIPPED or current.type.endswith("_pattern"):
                 continue
             children = current.children
             if current.type == "rule":
+                block = current.child_by_field_name("block")
+                if block is not None and _misread_arms(block):
+                    continue
                 # The pattern before `when` or `->`; the guard is an expression.
                 at = next((i for i, c in enumerate(children) if c.type in {"when", "->"}), len(children))
                 children = children[at:]
+                self.force(current.child_by_field_name("guard"), "true", "false")
+            elif current.type in {"if_expression", "elif_expression"}:
+                self.force(current.child_by_field_name("guard"), "true", "false")
+            elif current.type == "while_expression":
+                # A `while` forced to `true` would not end.
+                self.force(current.children[1], "false")
+            elif current.type == "sequential_expression":
+                self.delete(children)
+            elif current.type in _STRINGS and _filled(current):
+                self.add(current.start_byte, current.end_byte, '""')
+            elif current.type == "application_expression" and _some(current):
+                self.add(current.start_byte, current.end_byte, "None")
             elif current.type == "infix_expression":
                 if _misread_arms(current):
                     continue

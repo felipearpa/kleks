@@ -131,3 +131,15 @@ def test_read_only_copy_file_is_mutated_and_keeps_its_mode(mutant, copy):
     assert [file for *_, file in seen] == [b"total a - b\n"] * 2
     assert (copy / "src/Orders.si").read_bytes() == SOURCE
     assert (copy / "src/Orders.si").stat().st_mode & 0o777 == 0o444
+
+
+def test_site_spanning_lines_is_replaced_whole(stand_in, tmp_path):
+    source = b"total [alpha beta gamma\n delta epsilon zeta\n eta theta] + 1\n"
+    (found, _), _, _ = scan([write(tmp_path / "project", "src/Orders.si", source)], tmp_path / "project")
+    copy = tmp_path / "copy"
+    write(copy, "src/Orders.si", source)
+
+    _, seen = tried(found, copy, {"build": (0, False), "test": (0, False)})
+
+    assert [file for *_, file in seen] == [b"total [] + 1\n"] * 2
+    assert (copy / "src/Orders.si").read_bytes() == source

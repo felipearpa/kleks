@@ -60,7 +60,7 @@ kleks: 1 file, 4 mutants, 3 functions, 1 with no mutant, 0.02s
 Each line holds:
 
 - the location, `file:line:column`: the file relative to the current directory, the line, and the column as an editor counts it, from 1 and in characters, so it points at the operator or literal changed;
-- the change: `>= to >`, or `delete !` when the operator is removed;
+- the change: `>= to >`, or `delete !` when the operator is removed. A change wider than a token is printed on one line, its line breaks and runs of spaces made one space, and cut after 40 characters with `…`, as in `"Left pool layout {PoolLayoutId} out of … to ""`; the mutant written into the copy still replaces the whole original;
 - the name of the function the mutant is in, last because some languages allow spaces in it. It is the function's own name, without its class.
 
 A function that holds nothing kleks can change, such as `first`, gets one line instead, `file:line  no mutant  function`, with the function's first line as its place. Its tests may still be weak: kleks has no mutant to ask them with. A run of mutants prints no such line, only the count in its summary.
@@ -397,6 +397,25 @@ kleks Felipearpa.Type \
 
 Measured on `Felipearpa.Type` on 2026-11-27, copy warm: the run ends `kleks: 9 files, 19 mutants, 64 functions, 54 with no mutant, 0 did not compile, 11 killed, 0 timed out, 3 survived, 5 not reached, longest 5.53s, 80.95s`, against 87s without the options. The 5 mutants not reached are those of `Less`, `LessOrEqual`, `Greater`, `GreaterOrEqual` and `Equal`, which no test calls, each printed on its own line, such as `not reached      Felipearpa.Type/src/Validation.fs:31  1 mutant  |Less|_|`, and no build is started for them. The 3 survivors are the bounds of `HasMoreCharsThan` and `NotRange`, on lines the tests run. Each of the 19 mutants sat on a line the report lists. The lines inside an `async { }` body are listed under their own file, the closures the compiler makes for them as classes of their own: in a run on `Felipearpa.Tyche.Account`'s `IssueAvatarUploadUrl.fs`, its 4 mutants inside `ExecuteAsync`'s `async { }` were reached (3 killed, 1 survived). A `task { }` body is listed the same way, under a class named after the function (`…scaleAsync@8`): in a run on a throwaway function added to `Felipearpa.Type` for the check, whose test enters one branch of an `if`, the body's lines read as run and not run line by line, the 3 mutants in the branch the test does not enter were not reached and the other 3 were built (2 killed, 1 survived), none on a line the report does not list. The clone's `git status` was the same after each of the three runs as before them, the throwaway `task { }` function and its test being removed after theirs.
 
+The F# kinds added on 2026-11-27 (forced conditions, `Some` to `None`, deleted calls and emptied strings; see [The mutations](#the-mutations)) were run with coverage the same day, with the commands above and the test project of each project named:
+
+| run | summary |
+|---|---|
+| `Felipearpa.Type` | 45 mutants: 0 did not compile, 19 killed, 15 survived, 11 not reached, 165s |
+| `Felipearpa.Tyche.Pool`'s 27 request builders, `--timeout 180` | 373 mutants: 2 did not compile, 306 killed, 4 timed out, 37 survived, 24 not reached, 108 minutes |
+| `Felipearpa.Tyche.Pool`'s `RankedMatchBetsCursor.fs` and `InitialPoolGamblerBetTransformer.fs`, for deleted calls | 60 mutants: 1 did not compile, 54 killed, 5 survived, 0 not reached, 19 minutes |
+
+By kind, over the three runs:
+
+| kind | mutants | did not compile | killed | timed out | survived | not reached |
+|---|---|---|---|---|---|---|
+| force a condition | 46 | 0 | 32 | 1 | 13 | 0 |
+| `Some` to `None` | 10 | 0 | 9 | 0 | 0 | 1 |
+| delete a call | 17 | 0 | 16 | 0 | 1 | 0 |
+| empty a string | 332 | 0 | 279 | 0 | 25 | 28 |
+
+No mutant of the new kinds sat on a line the report does not list. The 12 strings that survived in `Felipearpa.Type` are all error messages (`Error "String is null"`), which its tests do not pin; the 13 in the request builders are none: attribute names, key prefixes and expressions (`"checkedAt"`, `$"SET {…}"`) that no test reads back. The forced conditions that survived are flags and revision checks of the request builders (`change.FirstWrite` to `true`, `allowReplacingDeferred` to `false`), branches whose two requests no test tells apart. The one that timed out, in `PoolSettlementRequestBuilder.admit`, timed out with that line's `=` and `0` mutants too: the tests retry a write the changed condition keeps failing. Applied by hand in the clone, one survivor per kind leaves the tests passing: `Error ""` in `Barcode.create` (54 tests), `if false then` for `allowReplacingDeferred` in `PoolSettlementRequestBuilder.recordReceipt` and the deleted `setWhenSome PoolTable.Attribute.groupName …` in `InitialPoolGamblerBetTransformer.toAmazonItem` (323 tests).
+
 Bringing the copy up to date was checked on the same project: with nothing changed since the copy was last built, the baseline skips `CoreCompile` for both projects; after one line of `Email.fs` is edited, it compiles `Felipearpa.Type` and its test project and no other; after a run is killed in the middle of a mutant, the next run puts the original back in the copy and its baseline builds a library identical, byte for byte, to the unmutated one.
 
 The closing baseline rebuilds the original after the last mutant, so after a run the copy's binaries are the project's, and the next run's baseline compiles nothing unless the project changed.
@@ -460,7 +479,7 @@ Stopping was checked on the same file: with `--timeout 6.5`, which falls during 
 
 ## The mutations
 
-Each `a`/`b` pair is replaced both ways; no other replacement is made (no `<` to `>=`):
+Each `a`/`b` pair is replaced both ways; no replacement outside the table is made (no `<` to `>=`):
 
 | Kind | Kotlin | Swift | F# |
 |---|---|---|---|
@@ -470,16 +489,22 @@ Each `a`/`b` pair is replaced both ways; no other replacement is made (no `<` to
 | Logical | `&&`/`\|\|` | same | same |
 | Negation | delete a prefix `!` or `-` (not the `!` of `!in` and `!is`) | delete a prefix `!` or `-`, never the force unwrap `opt!`, `try!` or `as!` | delete `not` applied to a value, `\|> not` with its pipe, and a prefix `-` |
 | Literals | `true`/`false`; the integer literal `0` becomes `1` and `1` becomes `0` (`0L` and `0u` too), other numbers are left alone | same, without the suffixes | same |
+| Force a condition | — | — | the condition of `if` and `elif`, and the `when` guard of a `match` arm, becomes `true` in one mutant and `false` in another; the condition of `while` becomes `false` only, since `true` would not end |
+| `Some` to `None` | — | — | `Some x` in an expression becomes `None` |
+| Delete a call | — | — | a call that is not the last expression of a sequence is deleted: a function or method call (`log.Info "x"`, `writer.WriteEndObject()`), a pipeline into one (`x \|> ignore`), or `do`/`do!` of one; with a `;` after it on the same line, the `;` goes too |
+| Empty a string | — | — | a string literal becomes `""`: plain, interpolated (`$"…"`), verbatim (`@"…"`) and triple-quoted (`"""…"""`) |
 
 In Kotlin and Swift `-1` gives two mutants: deleting the `-`, and `1` to `0`. In F# `-1` is one literal and gives none. Swift's own operators beyond these (`??`, `...`, `..<`, `+=`) and operators a project declares are left alone.
 
-Patterns hold no mutant in F#: not the `0` of `| 0 -> …`, nor of `let (a, 0) = …` or `fun (x, 1) -> …`; a `when` guard is an expression and holds them. A `match` or `function` whose arms share one line (`match a with | 0 -> x | _ -> y`) holds no mutant at all: the parser cannot tell its patterns from its expressions. A method call's argument `Name = value` is taken for a named argument, so `M(a = b)` gives no `=` mutant even where `a` is a value.
+Patterns hold no mutant in F#: not the `0` of `| 0 -> …`, nor of `let (a, 0) = …` or `fun (x, 1) -> …`, nor the `Some y` or `"text"` of `| Some y -> …` and `| "text" -> …`; a `when` guard is an expression and holds them. A `match` or `function` whose arms share one line (`match a with | 0 -> x | _ -> y`) holds no mutant at all, its first arm's guard neither: the parser cannot tell its patterns from its expressions. A method call's argument `Name = value` is taken for a named argument, so `M(a = b)` gives no `=` mutant even where `a` is a value.
+
+F#'s new kinds leave some code alone. A condition that is already `true` or `false` is not forced: forcing it gives the original back, or repeats the `true`/`false` swap. An arm without a guard has nothing to force: a pattern has no value. The last expression of a sequence is not deleted, since it is the sequence's value, nor is a `do` block holding more than a call. A string that is already empty (`""`, `@""`), a byte string (`"…"B`), and a string in a pattern or an attribute (`[<Obsolete("…")>]`) give no mutant. An emptied format string (`sprintf "SET %s" x`) does not compile, and an emptied error message (`failwith "…"`) survives where no test pins the message; such survivors say a test does not look at the string at all, not that its text is wrong.
 
 ## Code no mutant changes
 
 Only code inside a function is mutated, so every mutant has a function to be reported under. What kleks calls a function leaves code out, so the count `--list` prints is not all the code:
 
-- F#: a function is a `let` with arguments at module or type level, a member, an active pattern (named by its pattern, `|Even|Odd|`), or a value bound to a lambda (`let handler = fun …` or `= function …`) or to an object expression. A function, lambda or object expression inside a function is part of it. In a `let rec … and …` group, each binding is its own function. Other values (`let limit = 1 + 1`, a partial application, a composition) are left out, and so are two kinds of function: a property with explicit accessors (`member _.X with get() = …`, or `with get () = … and set v = …`), and a `let` function whose name starts with an uppercase letter (`let Create a = a + 1`), which the parser cannot tell from a union-case pattern such as `let Some y = opt`.
+- F#: a function is a `let` with arguments at module or type level, a member, an active pattern (named by its pattern, `|Even|Odd|`), or a value bound to a lambda (`let handler = fun …` or `= function …`) or to an object expression. A function, lambda or object expression inside a function is part of it. In a `let rec … and …` group, each binding is its own function. Other values (`let limit = 1 + 1`, a partial application, a composition) are left out, and so are two kinds of function: a property with explicit accessors (`member _.X with get() = …`, or `with get () = … and set v = …`), and a `let` function whose name starts with an uppercase letter (`let Create a = a + 1`), which the parser cannot tell from a union-case pattern such as `let Some y = opt`. Attributes inside a function (`[<Obsolete("…")>]` on an object expression's member) are constants and hold no mutant, strings and literals alike.
 - Kotlin: a function is a `fun` with a body, `= …` or `{ … }`, that is not inside another function, a lambda or an anonymous object; a function, lambda or class inside a function is part of it. Constructors, `init` blocks, property accessors (`get()`, `set()`), property initializers (`val count = …` outside a function), lambdas outside a function, and abstract functions are left out. So are annotation arguments (`@Preview(widthDp = 1)`), which are constants, not code a function runs.
 - Swift: a function is a `func` with a body (an operator function, `static func ==`, is named by its operator), an initializer (`init`), `deinit`, a `subscript` with a body, and a property with a body: a computed property (getter and setter are one function), a `willSet`/`didSet` observer, or a property set to a closure (`let make = { … }`), also at the top of a file. A function or closure inside one is part of it. Stored properties without a body, a property's initial value (the `0` of `var count = 0 { didSet … }`), protocol requirements and attribute arguments (`@available(iOS 15, *)`) are left out. An initializer's `where` clause, which the parser cannot read when it spans lines, is blanked before parsing, byte for byte, so the places printed stay the file's own.
 

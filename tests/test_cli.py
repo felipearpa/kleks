@@ -38,6 +38,15 @@ def test_list_names_a_function_with_no_mutant_at_its_first_line(project, capsys)
     assert err[1].startswith("kleks: 1 file, 0 mutants, 2 functions, 2 with no mutant, ")
 
 
+def test_change_spanning_lines_prints_on_one_line_cut_at_40_characters(project, capsys):
+    write(project, "orders/Orders.si", "total [alpha  beta gamma\n delta epsilon zeta\n eta theta]\n")
+
+    code, out, err = listed(capsys, "orders")
+
+    assert code == 0
+    assert out == ["orders/Orders.si:1:7  [alpha beta gamma delta epsilon zeta eta… to []  total"]
+
+
 def test_column_counts_characters(project, capsys):
     write(project, "Names.si", "año ñ + 1\n")
 

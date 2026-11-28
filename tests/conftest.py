@@ -26,6 +26,13 @@ def read(data):
         functions.append(function)
         for _, start, line in group:
             sites += [Site(start + at, start + at + 1, "+", "-", function) for at, byte in enumerate(line) if byte == ord("+")]
+    at = data.find(b"[")
+    while at >= 0:
+        end = data.index(b"]", at) + 1
+        line = data.count(b"\\n", 0, at) + 1
+        function = next(function for function in functions if function.start_line <= line <= function.end_line)
+        sites.append(Site(at, end, data[at:end].decode(), "[]", function))
+        at = data.find(b"[", end)
     return Reading(sites=sites, has_error=b"ERROR" in data, functions=functions)
 
 from kleks.spec import LanguageSpec
@@ -50,7 +57,8 @@ def stand_in(tmp_path, monkeypatch):
 
     Each line of a file that is not empty is a function named by its first
     word, and each `+` in it is a site that becomes `-`; a line that starts
-    with a space continues the function above it. A file holding `ERROR` has parse errors.
+    with a space continues the function above it. Text from `[` to the next
+    `]`, across lines too, is a site that becomes `[]`. A file holding `ERROR` has parse errors.
     """
 
     folder = tmp_path / "extra"

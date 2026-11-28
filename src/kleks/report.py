@@ -3,10 +3,20 @@
 
 from kleks.model import Function, Mutant
 
+_WIDTH = 40
+
+
+def _short(text: str) -> str:
+    """On one line, cut at `_WIDTH` characters: only the printed text, the site keeps it whole."""
+
+    one = " ".join(text.split())
+    return one if len(one) <= _WIDTH else one[:_WIDTH] + "…"
+
 
 def change(mutant: Mutant) -> str:
     site = mutant.site
-    return f"delete {site.original}" if not site.replacement else f"{site.original} to {site.replacement}"
+    original = _short(site.original)
+    return f"delete {original}" if not site.replacement else f"{original} to {_short(site.replacement)}"
 
 
 def line(mutant: Mutant) -> str:
