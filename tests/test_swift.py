@@ -46,7 +46,6 @@ def test_table_rows(body, expected):
         "let x = Array<Int>()",
         "let m: [String: Set<Int>] = [:]",
         "let x = g(2, 10, 0.0, 1.0, 0x1, 0b1, 1_0, \"0\")",
-        "let x = a ?? b",
         "let x = a ..< b",
         "x += y",
         "let x = y as! Int",
@@ -76,7 +75,7 @@ def test_negative_one():
 
 def test_empty_tuple_is_parsed_unchanged():
     source = 'func f() {\n    completion(.success(()))\n    let x = a + 1\n}\n'
-    assert sites(source) == [("+", "-", "f"), ("1", "0", "f")]
+    assert sites(source) == [("completion(.success(()))", "", "f"), ("+", "-", "f"), ("1", "0", "f")]
 
 
 def test_range_is_in_bytes():
@@ -109,6 +108,30 @@ extension Box {
     assert [(site.original, site.function.name) for site in reading.sites] == [("+", "init"), ("1", "init")]
     assert reading.sites[0].start == data.index(b"+")
     assert reading.sites[0].start != source.index("+")
+
+
+def test_whole_site_keeps_a_blanked_where_clause():
+    source = """
+func f() {
+    let b = make {
+        struct Box<T, U> {
+            init(value: T) where
+                T == Int,
+                U == String
+            {
+            }
+        }
+        return nil
+    } ?? fallback
+}
+"""
+    data = source.encode("utf-8")
+    assert parse(data, "swift").root_node.has_error
+    whole = source[source.index("make {") : source.index("fallback") + len("fallback")]
+    left = whole[: whole.index(" ?? ")]
+
+    assert sites(source) == [(whole, "fallback", "f"), (whole, f"({left})!", "f")]
+    assert "U == String" in whole
 
 
 def test_attribute_argument_is_no_site():
@@ -211,3 +234,85 @@ def test_a_function_without_a_site_is_read():
         ("label", 1, 3),
         ("total", 5, 5),
     ]
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("if a { g() }", [("a", "true"), ("a", "false")]),
+        ("if a { } else if b { }", [("a", "true"), ("a", "false"), ("b", "true"), ("b", "false")]),
+        ("guard a else { return }", [("a", "true"), ("a", "false")]),
+        ("let x = a ? b : c", [("a", "true"), ("a", "false")]),
+        ("while a { }", [("a", "false")]),
+        ("repeat { } while a", [("a", "false")]),
+        ("if a, b { }", [("a", "true"), ("a", "false"), ("b", "true"), ("b", "false")]),
+        ("guard a, let b = c else { return }", [("a", "true"), ("a", "false")]),
+    ],
+)
+def test_forced_condition(body, expected):
+    assert changes(body) == expected
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("if let y = z { }", []),
+        ("if let y { }", []),
+        ("guard let w = v else { return }", []),
+        ("if case .some(let q) = r { }", []),
+        ("if #available(iOS 1, *) { }", []),
+        ("while let y = it.next() { }", []),
+        ("while true { }", [("true", "false")]),
+        ("if (false) { }", [("false", "true")]),
+    ],
+)
+def test_condition_left_alone(body, expected):
+    assert changes(body) == expected
+
+
+def test_fallback():
+    assert changes("let x = a ?? b") == [("a ?? b", "b"), ("a ?? b", "(a)!")]
+
+
+def test_fallback_after_a_cast():
+    assert changes("let x = y as? T ?? d") == [("y as? T ?? d", "d"), ("y as? T ?? d", "(y as? T)!")]
+
+
+def test_deleted_call():
+    assert changes("a()\nx?.b(1)\nlast()") == [("a()", ""), ("x?.b(1)", ""), ("1", "0")]
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("a();b(); last()", [("a();", ""), ("b();", "")]),
+        ("a() /* c */; last()", [("a() /* c */;", "")]),
+        ("a()\n/* c */ /* d */; last()", [("a()\n/* c */ /* d */;", "")]),
+    ],
+)
+def test_deleted_call_takes_its_semicolon(body, expected):
+    assert changes(body) == expected
+
+
+def test_deleted_call_leaves_a_later_semicolon():
+    assert changes("a() /* c */\nlet x = 2; last()") == [("a()", "")]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "last()",
+        "let x = 2\nlast()",
+        "x = 2\nlast()",
+        "try g()\nawait g()\nlast()",
+        "defer { g() }\nlast()",
+        "run {\n    last()\n}",
+        "run { last() } // done",
+    ],
+)
+def test_no_deleted_call(body):
+    assert changes(body) == []
+
+
+def test_closure_keeps_its_last_statement():
+    assert changes("run {\n    a()\n    b()\n}") == [("a()", "")]
