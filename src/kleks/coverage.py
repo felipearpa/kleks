@@ -1,4 +1,4 @@
-# Adapted from dreck's src/dreck/coverage.py: telling a report by its content, its Cobertura and LCOV readers without their branch counts, loading every report under a path, and matching a report's path to a source file; the reader of per-line records in JaCoCo's and Kover's XML is new.
+# Adapted from dreck's src/dreck/coverage.py: telling a report by its content, its Cobertura and LCOV readers without their branch counts, loading every report under a path, and matching a report's path to a source file; the reader of per-line records in JaCoCo's and Kover's XML, and joining a relative Cobertura path with the report's `<source>` folders, are new.
 """Read the reports the coverage command left in the copy, and tell whether a line ran.
 
 A report is told by its content, not its name. Its paths are the copy's,
@@ -254,6 +254,21 @@ def _key_in(filename: str, copy: Path) -> str | None:
     return None
 
 
+def _cobertura_key(filename: str, folders: list[str], copy: Path) -> str | None:
+    """A Cobertura path keyed as `_key_in` keys it; a relative one under the one `<source>` folder where the copy holds that file.
+
+    Coverlet names each file relative to one of the report's `<source>`
+    folders, often by its name alone. When no folder holds it, or more than
+    one does, the path is kept as written: the matching then fits it to
+    every file it could be, and in doubt their mutants run.
+    """
+
+    if PureWindowsPath(filename).drive or Path(normalize_path(filename)).is_absolute():
+        return _key_in(filename, copy)
+    held = {key for folder in folders if (key := _key_in(f"{folder}/{filename}", copy)) and (copy / key).is_file()}
+    return held.pop() if len(held) == 1 else _key_in(filename, copy)
+
+
 def read_cobertura(text: str, copy: Path) -> dict[str, Lines]:
     """Each file's lines in a Cobertura report, keyed by its path relative to `copy`, the classes that name one file merged.
 
@@ -261,8 +276,10 @@ def read_cobertura(text: str, copy: Path) -> dict[str, Lines]:
     """
 
     found: dict[str, Lines] = {}
-    for class_node in ET.fromstring(text.lstrip("\ufeff")).iter("class"):
-        key = _key_in(class_node.get("filename", ""), copy)
+    report = ET.fromstring(text.lstrip("\ufeff"))
+    folders = [source.text.strip() for source in report.iter("source") if source.text and source.text.strip()]
+    for class_node in report.iter("class"):
+        key = _cobertura_key(class_node.get("filename", ""), folders, copy)
         if key is None:
             continue
         lines = found.setdefault(key, {})

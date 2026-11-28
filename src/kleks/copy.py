@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
-from kleks.llvm import is_derived_data, profile_folder
+from kleks.llvm import is_derived_data, profile_folder, result_bundles
 from kleks.lock import hold, path_of
 from kleks.paths import anchor, cache, held, holds
 
@@ -143,7 +143,8 @@ def clear(copy: Path, reports: list[str]) -> None:
 
     The one place kleks deletes inside the copy's build output: a report there
     stays from run to run, and a build tool finding it up to date would not
-    write it again. Of Xcode derived data only the coverage profiles are
+    write it again. Of Xcode derived data only the coverage profiles and the
+    test result bundles, which every test run adds and nothing prunes, are
     deleted: its build products are the build the mutants use.
 
     A link on the way to a report path can lead out of the copy, since only
@@ -159,6 +160,10 @@ def clear(copy: Path, reports: list[str]) -> None:
             raise OutsideCopy(report)
         if not path.is_symlink() and is_derived_data(path):
             # A link there would lead the deletion, and the reading after it, out of the copy.
+            bundles = result_bundles(path)
+            if any(not bundle.parent.resolve().is_relative_to(inside) for bundle in bundles):
+                raise OutsideCopy(report)
+            targets.extend(bundles)
             path = profile_folder(path)
             if not path.resolve().is_relative_to(inside):
                 raise OutsideCopy(report)

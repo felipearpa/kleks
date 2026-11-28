@@ -676,6 +676,27 @@ def test_file_more_than_one_report_entry_could_be_runs(project, home, capsys, tm
     assert "in no report" not in err[-1]
 
 
+def test_cobertura_name_two_source_folders_hold_runs_both_files(project, home, capsys, tmp_path):
+    # One report names `Calc.si` under two `<source>` folders that both hold one; in doubt both run.
+    write(project, "a/Calc.si", "first a + b\n")
+    write(project, "b/Calc.si", "second c + d\n")
+    log = tmp_path / "log"
+    # `'"$PWD"'` leaves the quotes `leaves` writes the report in, so the folders are the copy's.
+    report = cobertura({"Calc.si": {1: 0}}, more={"Calc.si": {1: 3}}, sources=[f"'\"$PWD\"'/{folder}/" for folder in "ab"])
+
+    code, out, err = ran(
+        capsys, "--build-command", f"cat a/Calc.si b/Calc.si >> {log}", "--test-command", "true",
+        "--timeout", "30", "--coverage-command", leaves("out/report.xml", report), "--coverage-report", "out/report.xml",
+        "a", "b",
+    )
+
+    assert code == 0
+    assert "first a - b" in log.read_text()
+    assert "second c - d" in log.read_text()
+    assert out == ["survived         a/Calc.si:1:9  + to -  first", "survived         b/Calc.si:1:10  + to -  second"]
+    assert "in no report" not in err[-1]
+
+
 def test_file_whose_only_report_entry_belongs_to_a_longer_path_is_in_no_report(project, home, capsys, tmp_path):
     # `x/b/main.si` names the longer file; `b/main.si` is a file the report lacks.
     write(project, "b/main.si", "short a + b\n")

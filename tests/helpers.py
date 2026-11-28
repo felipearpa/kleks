@@ -57,9 +57,12 @@ def kover(sources: dict[str, dict[int, int]]) -> str:
     return f'<?xml version="1.0" ?>\n<report name="Kover Gradle Plugin XML report for :core">{body}</report>'
 
 
-def cobertura(files: dict[str, dict[int, int]], more: dict[str, dict[int, int]] | None = None) -> str:
+def cobertura(
+    files: dict[str, dict[int, int]], more: dict[str, dict[int, int]] | None = None, sources: list[str] | None = None
+) -> str:
     """A Cobertura report, byte-order mark first, as `dotnet test` writes it: `files` maps a path to each line's hits;
-    `more` adds a second class per file, as a closure of a function gets."""
+    `more` adds a second class per file, as a closure of a function gets; `sources` are the `<source>` folders
+    coverlet names its relative paths under."""
 
     def classes(found: dict[str, dict[int, int]], suffix: str) -> str:
         return "".join(
@@ -70,7 +73,9 @@ def cobertura(files: dict[str, dict[int, int]], more: dict[str, dict[int, int]] 
         )
 
     body = classes(files, "") + classes(more or {}, "/choose@3")
+    folders = "".join(f"<source>{source}</source>" for source in sources or [])
     return (
-        '\ufeff<?xml version="1.0" encoding="utf-8"?>\n<coverage><packages><package name="Demo">'
-        f"<classes>{body}</classes></package></packages></coverage>"
+        '\ufeff<?xml version="1.0" encoding="utf-8"?>\n<coverage>'
+        + (f"<sources>{folders}</sources>" if folders else "")
+        + f'<packages><package name="Demo"><classes>{body}</classes></package></packages></coverage>'
     )

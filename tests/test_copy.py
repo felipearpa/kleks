@@ -266,6 +266,41 @@ def test_clear_deletes_only_derived_data_profiles(tmp_path):
     ]
 
 
+def test_clear_deletes_derived_data_test_results_and_keeps_the_rest(tmp_path):
+    copy = tmp_path / "copy"
+    write(copy, "Core/DerivedData/Logs/Test/Test-Core-2026.11.27_10-00-00--0500.xcresult/Info.plist", "older run")
+    write(copy, "Core/DerivedData/Logs/Test/Test-Core-2026.11.27_10-05-00--0500.xcresult/Data/data.0", "newer run")
+    write(copy, "Core/DerivedData/Logs/Test/LogStoreManifest.plist", "manifest")
+    write(copy, "Core/DerivedData/Logs/Build/Build.xcactivitylog", "build log")
+    write(copy, "Core/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests", "binary")
+    write(copy, "Core/DerivedData/Build/Intermediates.noindex/Core.build/Ulid.o", "object")
+    write(copy, "out/Logs/Test/Kept.xcresult/Info.plist", "not derived data")
+
+    clear(copy, ["Core/DerivedData"])
+
+    assert sorted(path.relative_to(copy).as_posix() for path in copy.rglob("*") if path.is_file()) == [
+        "Core/DerivedData/Build/Intermediates.noindex/Core.build/Ulid.o",
+        "Core/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests",
+        "Core/DerivedData/Logs/Build/Build.xcactivitylog",
+        "Core/DerivedData/Logs/Test/LogStoreManifest.plist",
+        "out/Logs/Test/Kept.xcresult/Info.plist",
+    ]
+
+
+def test_clear_refuses_test_results_linked_out_of_the_copy(tmp_path):
+    copy = tmp_path / "copy"
+    product = write(copy, "Core/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests", "binary")
+    shared = write(tmp_path, "shared/Test/Run.xcresult/Info.plist", "someone else's result")
+    (copy / "Core/DerivedData/Logs").mkdir(parents=True)
+    (copy / "Core/DerivedData/Logs/Test").symlink_to(shared.parent.parent)
+
+    with pytest.raises(OutsideCopy):
+        clear(copy, ["Core/DerivedData"])
+
+    assert shared.read_text() == "someone else's result"
+    assert product.exists()
+
+
 def test_clear_keeps_derived_data_without_profiles(tmp_path):
     copy = tmp_path / "copy"
     write(copy, "Core/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests", "binary")

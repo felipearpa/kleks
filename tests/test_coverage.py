@@ -211,6 +211,28 @@ def test_a_cobertura_report_through_a_link_to_the_copy_is_matched(tmp_path):
     assert read_cobertura(cobertura({f"{real}/src/Board.si": {2: 1}}), copy) == {"src/Board.si": {2: True}}
 
 
+def test_same_named_cobertura_files_are_told_apart_by_their_source_folders(tmp_path):
+    copy = tmp_path / "copy"
+    paths = ["Shop.A/src/Orders.si", "Shop.B/src/Orders.si"]
+    for path in paths:
+        write(copy, path, "orders")
+    write(copy, "results/a/r.xml", cobertura({"Orders.si": {1: 1}}, sources=[f"{copy}/Shop.A/src/"]))
+    write(copy, "results/b/r.xml", cobertura({"Orders.si": {1: 0}}, sources=[f"{copy}/Elsewhere/", f"{copy}/Shop.B/src"]))
+
+    reports = load(["results"], copy, paths)
+
+    assert reports.record("Shop.A/src/Orders.si") == {1: True}
+    assert reports.record("Shop.B/src/Orders.si") == {1: False}
+
+
+def test_a_relative_cobertura_path_no_source_folder_holds_is_kept_as_written(tmp_path):
+    copy = tmp_path / "copy"
+    write(copy, "src/Board.si", "board")
+    text = cobertura({"lib/Relative.si": {1: 1}}, sources=["/elsewhere/", f"{copy}/src"])
+
+    assert read_cobertura(text, copy) == {"lib/Relative.si": {1: True}}
+
+
 def test_a_damaged_cobertura_report_is_refused(tmp_path):
     copy = tmp_path / "copy"
     write(copy, "out/r.xml", cobertura({"src/Board.si": {1: 1}}).replace('number="1"', 'number="one"'))

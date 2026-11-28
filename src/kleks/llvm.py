@@ -1,4 +1,4 @@
-# Adapted from dreck's src/dreck/llvm.py, adapted from crapper's src/crapper/languages/swift_coverage.py (0BSD): the reading of Xcode derived data, its messages renamed; the reading of llvm-cov JSON exports and of derived data one folder down are left out, and finding the profiles to delete is new.
+# Adapted from dreck's src/dreck/llvm.py, adapted from crapper's src/crapper/languages/swift_coverage.py (0BSD): the reading of Xcode derived data, its messages renamed; the reading of llvm-cov JSON exports and of derived data one folder down are left out, and finding the profiles and test results to delete is new.
 """Line counts from Xcode derived data, converted in memory with `xcrun llvm-cov`.
 
 Each profile the derived data holds (`Build/ProfileData/<device>/*.profdata`)
@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 
 _PROFILE_DATA = "Build/ProfileData"
+_RESULTS = "Logs/Test/*.xcresult"
 # What any build leaves in derived data, with coverage or without.
 _MARKS = ("Build/Products", "Build/Intermediates.noindex", _PROFILE_DATA)
 _BINARIES = ("*/*.xctest", "*/*.app", "*/*.app/PlugIns/*.xctest")
@@ -132,6 +133,12 @@ def is_derived_data(folder: Path) -> bool:
 
 def profile_folder(folder: Path) -> Path:
     return folder / _PROFILE_DATA
+
+
+def result_bundles(folder: Path) -> list[Path]:
+    """The result bundles each test run adds to the derived data, one per run; kleks reads none of them."""
+
+    return sorted(folder.glob(_RESULTS))
 
 
 def has_profiles(folder: Path) -> bool:
