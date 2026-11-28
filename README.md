@@ -44,8 +44,12 @@ class Orders(private val prices: List<Int>) {
 `uv run kleks --list shop` prints:
 
 ```
+shop/src/main/kotlin/Orders.kt:8:20  sum >= 100 to true  total
+shop/src/main/kotlin/Orders.kt:8:20  sum >= 100 to false  total
 shop/src/main/kotlin/Orders.kt:8:24  >= to >  total
 shop/src/main/kotlin/Orders.kt:8:36  - to +  total
+shop/src/main/kotlin/Orders.kt:11:31  count == 1 to true  label
+shop/src/main/kotlin/Orders.kt:11:31  count == 1 to false  label
 shop/src/main/kotlin/Orders.kt:11:37  == to !=  label
 shop/src/main/kotlin/Orders.kt:11:40  1 to 0  label
 shop/src/main/kotlin/Orders.kt:13  no mutant  first
@@ -54,12 +58,12 @@ shop/src/main/kotlin/Orders.kt:13  no mutant  first
 and on standard error:
 
 ```
-kleks: 1 file, 4 mutants, 3 functions, 1 with no mutant, 0.02s
+kleks: 1 file, 8 mutants, 3 functions, 1 with no mutant, 0.03s
 ```
 
 Each line holds:
 
-- the location, `file:line:column`: the file relative to the current directory, the line, and the column as an editor counts it, from 1 and in characters, so it points at the operator or literal changed;
+- the location, `file:line:column`: the file relative to the current directory, the line, and the column as an editor counts it, from 1 and in characters, so it points at the operator, literal or expression changed;
 - the change: `>= to >`, or `delete !` when the operator is removed. A change wider than a token is printed on one line, its line breaks and runs of spaces made one space, and cut after 40 characters with `…`, as in `"Left pool layout {PoolLayoutId} out of … to ""`; the mutant written into the copy still replaces the whole original;
 - the name of the function the mutant is in, last because some languages allow spaces in it. It is the function's own name, without its class.
 
@@ -125,15 +129,19 @@ A changed file the walk leaves out as test code or build configuration is named 
 kleks: core/src/test/java/com/felipearpa/tyche/core/type/EmailTest.kt is test code; left out
 ```
 
-After one line of `ofKickoffGroup` in tyche's `RankMovement.kt` is edited, `kleks --changed-functions core --list` in `Android/` prints that function's mutants only, not the other 12 of `core`:
+After one line of `ofKickoffGroup` in tyche's `RankMovement.kt` is edited, `kleks --changed-functions core --list` in `Android/` prints that function's mutants only, not the other 18 of `core`:
 
 ```
+core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.kt:56:17  beforePosition == null || position == nu… to true  ofKickoffGroup
+core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.kt:56:17  beforePosition == null || position == nu… to false  ofKickoffGroup
 core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.kt:56:32  == to !=  ofKickoffGroup
 core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.kt:56:40  || to &&  ofKickoffGroup
 core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.kt:56:52  == to !=  ofKickoffGroup
+core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.kt:56:72  hasComputedMatch to true  ofKickoffGroup
+core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.kt:56:72  hasComputedMatch to false  ofKickoffGroup
 ```
 
-A run with the same selection and the commands of [Android](#android) builds and tests those 3 mutants only, in 12 seconds with the copy warm (`kleks: 1 file, 3 mutants, 3 did not compile, 0 killed, 0 timed out, 0 survived, longest 1.12s, 11.69s`, from before the summary counted functions).
+A run with the same selection and the commands of [Android](#android), made on 2026-11-25 before the conditions were forced, built and tested its 3 operator mutants only, in 12 seconds with the copy warm (`kleks: 1 file, 3 mutants, 3 did not compile, 0 killed, 0 timed out, 0 survived, longest 1.12s, 11.69s`, from before the summary counted functions).
 
 On a tree with nothing changed under the paths, kleks says `kleks: no mutant selected` and exits 0, and a run starts no command.
 
@@ -182,14 +190,14 @@ survived         core/src/main/java/com/felipearpa/tyche/core/type/Email.kt:25:1
 did not compile  core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.kt:40:26  == to !=  ofTrendGroup
 ```
 
-(from the run on tyche's `core` in [Android](#android); a mutant that passes the limit reads `timed out        <file>:<line>:<column>  <change>  <function>`)
+(from the run on tyche's `core` in [Android](#android), made on 2026-11-25, before the Kotlin kinds of 2026-11-27 (forced conditions, dropped fallbacks, deleted calls); a mutant that passes the limit reads `timed out        <file>:<line>:<column>  <change>  <function>`)
 
 - `survived`: the build and the tests passed with the mutant. A test may be missing, or the mutant may behave as the original does.
 - `timed out`: the mutant's build and tests passed the time limit. The limit may be too short.
 - `did not compile`: the build command failed. Usually the compiler rejects the change; a build that fails for another reason, such as a lost network, shows here too.
 - `not reached`, only with a coverage command: no test ran the function's mutants, so none was built or tested. One line per function, `not reached      <file>:<line>  <N> mutants  <function>`; see [Skipping what no test reaches](#skipping-what-no-test-reaches).
 
-Killed mutants, those whose tests failed, are not printed. The summary on standard error counts them, after the functions read and those with no mutant as `--list` counts them (this recorded run is from before the summary counted functions):
+Killed mutants, those whose tests failed, are not printed. The summary on standard error counts them, after the functions read and those with no mutant as `--list` counts them (this recorded run, made on 2026-11-25, is from before the summary counted functions and before the Kotlin kinds of 2026-11-27 (forced conditions, dropped fallbacks, deleted calls)):
 
 ```
 kleks: 12 files, 15 mutants, 7 did not compile, 6 killed, 0 timed out, 2 survived, longest 6.77s, 50.71s
@@ -220,7 +228,7 @@ not reached      core/src/main/java/com/felipearpa/tyche/core/type/Email.kt:20  
 did not compile  core/src/main/java/com/felipearpa/tyche/core/type/RankMovement.kt:40:26  == to !=  ofTrendGroup
 ```
 
-(from the run with coverage on tyche's `core` in [Android](#android))
+(from the run with coverage on tyche's `core` in [Android](#android), made on 2026-11-27 before that day's Kotlin kinds, which give `isValid` a third mutant)
 
 A function with some mutants reached and some not prints no such line: the reached ones run and print as usual, the others are only counted in the summary (`2 not reached`). A branch no test enters, inside a function a test calls, is then only a number; dreck shows such a function as partly covered. Coverage is per line: where part of a line ran, such as the right side of `&&`, a mutant in the part that did not run still runs and survives.
 
@@ -317,7 +325,7 @@ kleks core \
 - `--rerun` makes Gradle run the test task even when it finds it up to date, which it does in a copy where nothing changed since the last run; without it, the baseline and every mutant the build accepts would run no test. It reruns that task only, not the compilation before it.
 - Narrow both to the module named, as `:core:` does, so a mutant runs only the tests that can notice it; a change across several modules is one run per module. A mutant that only another module's tests would catch is reported as a survivor.
 
-Measured on tyche's Android `core` module (12 source files, 5 test files, 19 tests), with Gradle 9.6 and JDK 17, on 2026-11-25, its dependencies already in Gradle's cache:
+Measured on tyche's Android `core` module (12 source files, 5 test files, 19 tests), with Gradle 9.6 and JDK 17, on 2026-11-25, before the Kotlin kinds of 2026-11-27 (forced conditions, dropped fallbacks, deleted calls), which bring `core` from 15 mutants to 25, its dependencies already in Gradle's cache:
 
 | | time |
 |---|---|
@@ -328,7 +336,7 @@ Measured on tyche's Android `core` module (12 source files, 5 test files, 19 tes
 | longest mutant of a run on all of `core` (15 mutants) | 6.8s |
 | run on all of `core` (15 mutants), copy warm | 51s |
 
-A time limit of 60 seconds leaves room for a mutant that recompiles more than one file. In the run on all of `core`, 7 of the 15 mutants did not compile, all in `RankMovement.kt`: `== null` to `!= null` and `||` to `&&` in a null check break the smart cast that follows, and the Kotlin compiler rejects each (`Argument type mismatch`). 6 were killed and 2 survived (`true`/`false` in `Email.isValid`, which no test calls).
+A time limit of 60 seconds leaves room for a mutant that recompiles more than one file. In the run on all of `core`, made on 2026-11-25 before the Kotlin kinds of 2026-11-27, 7 of the 15 mutants did not compile, all in `RankMovement.kt`: `== null` to `!= null` and `||` to `&&` in a null check break the smart cast that follows, and the Kotlin compiler rejects each (`Argument type mismatch`). 6 were killed and 2 survived (`true`/`false` in `Email.isValid`, which no test calls).
 
 With coverage, the same run adds the debug variant's Kover task of the one module and the report it writes:
 
@@ -344,7 +352,26 @@ kleks core \
 - `koverXmlReportDebug` runs the module's debug unit tests, the ones the test command runs, and writes `reportDebug.xml`. `koverXmlReport` would build and test every build variant, and tyche's root `:koverXmlReport` every module's tests, so lines only another module's tests reach would read as run.
 - The report lies in the copy's build output, where it stays from run to run; kleks deletes it before the command, and Gradle writes it again although nothing else changed.
 
-Measured on `core` on 2026-11-27, Kover 0.9.10, Gradle's daemon warm: the run ends `kleks: 12 files, 15 mutants, 18 functions, 12 with no mutant, 7 did not compile, 6 killed, 0 timed out, 0 survived, 2 not reached, longest 5.10s, 68.55s` the first time and in 41.60s the second. The 2 mutants not reached are those of `Email.isValid`, which no test of `core` calls, and no build is started for them; the run prints `not reached      core/src/main/java/com/felipearpa/tyche/core/type/Email.kt:20  2 mutants  isValid` for them (checked again on 2026-11-27 with this line: same counts, 43.60s), and without the options they are the run's 2 survivors. After one line of `isValid` is edited, the same run with `--changed-functions` prints that line, says `kleks: no mutant was reached by the coverage command; no baseline and no mutant was run` and exits 0 in 2.9s. A second run with nothing changed found no report at the path when its command started and read the one that command wrote. The lines of the `inline` function `CursorPage.map`, which `CursorPageTest` calls, read as ran in the report. The clone's `git status` was the same after both runs.
+Measured on `core` on 2026-11-27, before that day's Kotlin kinds, Kover 0.9.10, Gradle's daemon warm: the run ends `kleks: 12 files, 15 mutants, 18 functions, 12 with no mutant, 7 did not compile, 6 killed, 0 timed out, 0 survived, 2 not reached, longest 5.10s, 68.55s` the first time and in 41.60s the second. The 2 mutants not reached are those of `Email.isValid`, which no test of `core` calls, and no build is started for them; the run prints `not reached      core/src/main/java/com/felipearpa/tyche/core/type/Email.kt:20  2 mutants  isValid` for them (checked again on 2026-11-27 with this line: same counts, 43.60s), and without the options they are the run's 2 survivors. After one line of `isValid` is edited, the same run with `--changed-functions` prints that line, says `kleks: no mutant was reached by the coverage command; no baseline and no mutant was run` and exits 0 in 2.9s. A second run with nothing changed found no report at the path when its command started and read the one that command wrote. The lines of the `inline` function `CursorPage.map`, which `CursorPageTest` calls, read as ran in the report. The clone's `git status` was the same after both runs.
+
+The Kotlin kinds added on 2026-11-27 (forced conditions, dropped fallbacks and deleted calls; see [The mutations](#the-mutations)) were run with coverage the same day, on `core` with the commands above and on `account`, whose unit tests reach its six view models, with the same commands for `:account:` and `--timeout 120`:
+
+| run | summary |
+|---|---|
+| `core` | 25 mutants: 13 did not compile, 8 killed, 1 survived, 3 not reached, 63s |
+| `account` | 492 mutants: 29 did not compile, 159 killed, 76 survived, 228 not reached, 27 minutes |
+
+By kind, over the two runs:
+
+| kind | mutants | did not compile | killed | timed out | survived | not reached |
+|---|---|---|---|---|---|---|
+| force a condition | 164 | 8 | 56 | 0 | 26 | 74 |
+| drop the fallback | 34 | 3 | 14 | 0 | 3 | 14 |
+| delete a call | 70 | 0 | 8 | 0 | 10 | 52 |
+
+The forced conditions that did not compile are null checks whose smart cast the code after them needs, as for the `==` mutants of `RankMovement.kt`; those that survived are mostly guards of the view models (`if (_state.value.isLoading()) return` to `false`), which no test calls twice in a row, and the color search of `InitialAvatar.kt`. The deleted calls that survived are `ensureActive()` and `cancel()` calls, which matter only when a coroutine is cancelled, `_state.update { … }` of a busy flag no test reads in between, and `checkEmpty(value)` in `core`'s `Email.check`, whose case the pattern check after it also rejects. The fallbacks that did not compile are `?: return` replaced by its `return` alone, and those that survived are `(a)!!` mutants of `?: return` guards whose null case no test passes. Applied by hand in the clone, one survivor per kind leaves the tests passing: `if (false) return` in `EmailSignInViewModel.sendSignInLinkToEmail`, `val code = (code)!!` in `NewPasswordViewModel.save`, the deleted `ensureActive()` in `PasswordResetViewModel.sendLink`, and the deleted `checkEmpty(value)` in `Email.check`. The clone's `git status` was the same after each run as before it.
+
+A coverage command is close to necessary for a module with view code. In Compose every element of a view is a call that is a statement, so a view module holds many deleted calls, and its unit tests reach its view models, not its views: in `account`, 51 of the 68 deleted calls and 228 of the 492 mutants were not reached, among them all 23 deleted calls in files named for a view (`…View.kt`, `…Preview…`, `…Theme…`), so none of them cost a build. Without the options each of those 228 mutants is built and tested, at 4–11s each, and most of them survive, burying the 76 survivors that say something about the tests.
 
 Stopping was checked on the same module, on 2026-11-26, with `Email.kt`'s 2 mutants: with `--timeout 0.8`, which falls during the build command, and with `--timeout 2.5`, which falls during the test command, both mutants print `timed out`, the closing baseline passes and the run exits 0. Killing the `gradlew` client stops the build the Gradle daemon runs for it, test JVMs included; no process is left in a group kleks started; what stays is the Gradle daemon and the Kotlin compile daemon it started, which leave the group, as after any Gradle build. After `kill -9` on kleks in the middle of a mutant's tests, the next run stopped the test command left running, put back the mutated file, and gave the same 15-mutant result. `./gradlew :core:testDebugUnitTest --rerun` run in the project while kleks ran on `core` passed its 19 tests, and kleks's result was unchanged; Gradle started a second daemon for it, as it does for any build started while its daemon is busy.
 
@@ -489,12 +516,15 @@ Each `a`/`b` pair is replaced both ways; no replacement outside the table is mad
 | Logical | `&&`/`\|\|` | same | same |
 | Negation | delete a prefix `!` or `-` (not the `!` of `!in` and `!is`) | delete a prefix `!` or `-`, never the force unwrap `opt!`, `try!` or `as!` | delete `not` applied to a value, `\|> not` with its pipe, and a prefix `-` |
 | Literals | `true`/`false`; the integer literal `0` becomes `1` and `1` becomes `0` (`0L` and `0u` too), other numbers are left alone | same, without the suffixes | same |
-| Force a condition | — | — | the condition of `if` and `elif`, and the `when` guard of a `match` arm, becomes `true` in one mutant and `false` in another; the condition of `while` becomes `false` only, since `true` would not end |
+| Force a condition | the condition of `if`, and of an entry of a `when` without subject, becomes `true` in one mutant and `false` in another; the condition of `while` and `do … while` becomes `false` only, since `true` would not end | — | the condition of `if` and `elif`, and the `when` guard of a `match` arm, becomes `true` in one mutant and `false` in another; the condition of `while` becomes `false` only, since `true` would not end |
+| Drop the fallback | `a ?: b` becomes `b` in one mutant and `(a)!!` in another; the parentheses keep `x as? T ?: b` from becoming `x as? T!!`, a cast to another type | — | — |
 | `Some` to `None` | — | — | `Some x` in an expression becomes `None` |
-| Delete a call | — | — | a call that is not the last expression of a sequence is deleted: a function or method call (`log.Info "x"`, `writer.WriteEndObject()`), a pipeline into one (`x \|> ignore`), or `do`/`do!` of one; with a `;` after it on the same line, the `;` goes too |
+| Delete a call | a call that is a statement of its own and not the last of its block or lambda is deleted (`log(x)`, `state.update { … }`, `Text("…")`); with a `;` after it, past spaces, line breaks and comments only, the `;` goes too | — | a call that is not the last expression of a sequence is deleted: a function or method call (`log.Info "x"`, `writer.WriteEndObject()`), a pipeline into one (`x \|> ignore`), or `do`/`do!` of one; with a `;` after it on the same line, the `;` goes too |
 | Empty a string | — | — | a string literal becomes `""`: plain, interpolated (`$"…"`), verbatim (`@"…"`) and triple-quoted (`"""…"""`) |
 
 In Kotlin and Swift `-1` gives two mutants: deleting the `-`, and `1` to `0`. In F# `-1` is one literal and gives none. Swift's own operators beyond these (`??`, `...`, `..<`, `+=`) and operators a project declares are left alone.
+
+Kotlin's new kinds leave some code alone. A condition that is already `true` or `false`, such as `while (true)`, is not forced. An entry of a `when` with a subject (`when (x) { 1 -> … }`) holds a pattern, which has no value to force, and `else` has no condition. The last statement of a block or a lambda is not deleted, since it may be the block's value, nor is a statement that is not a plain call: an assignment, a declaration, `foo()!!`, or a call behind an annotation (`@Suppress("…") legacy()`). Annotation arguments hold no mutant of any kind. Forcing a null check to `true` often breaks the smart cast that follows it, and the mutant reads `did not compile`.
 
 Patterns hold no mutant in F#: not the `0` of `| 0 -> …`, nor of `let (a, 0) = …` or `fun (x, 1) -> …`, nor the `Some y` or `"text"` of `| Some y -> …` and `| "text" -> …`; a `when` guard is an expression and holds them. A `match` or `function` whose arms share one line (`match a with | 0 -> x | _ -> y`) holds no mutant at all, its first arm's guard neither: the parser cannot tell its patterns from its expressions. A method call's argument `Name = value` is taken for a named argument, so `M(a = b)` gives no `=` mutant even where `a` is a value.
 
@@ -505,7 +535,7 @@ F#'s new kinds leave some code alone. A condition that is already `true` or `fal
 Only code inside a function is mutated, so every mutant has a function to be reported under. What kleks calls a function leaves code out, so the count `--list` prints is not all the code:
 
 - F#: a function is a `let` with arguments at module or type level, a member, an active pattern (named by its pattern, `|Even|Odd|`), or a value bound to a lambda (`let handler = fun …` or `= function …`) or to an object expression. A function, lambda or object expression inside a function is part of it. In a `let rec … and …` group, each binding is its own function. Other values (`let limit = 1 + 1`, a partial application, a composition) are left out, and so are two kinds of function: a property with explicit accessors (`member _.X with get() = …`, or `with get () = … and set v = …`), and a `let` function whose name starts with an uppercase letter (`let Create a = a + 1`), which the parser cannot tell from a union-case pattern such as `let Some y = opt`. Attributes inside a function (`[<Obsolete("…")>]` on an object expression's member) are constants and hold no mutant, strings and literals alike.
-- Kotlin: a function is a `fun` with a body, `= …` or `{ … }`, that is not inside another function, a lambda or an anonymous object; a function, lambda or class inside a function is part of it. Constructors, `init` blocks, property accessors (`get()`, `set()`), property initializers (`val count = …` outside a function), lambdas outside a function, and abstract functions are left out. So are annotation arguments (`@Preview(widthDp = 1)`), which are constants, not code a function runs.
+- Kotlin: a function is a `fun` with a body, `= …` or `{ … }`, that is not inside another function, a lambda or an anonymous object; a function, lambda or class inside a function is part of it. Constructors, `init` blocks, property accessors (`get()`, `set()`), property initializers (`val count = …` outside a function), lambdas outside a function, and abstract functions are left out. So are annotation arguments (`@Preview(widthDp = 1)`), which are constants, not code a function runs. An annotation in a type before a parenthesis (`@Composable () -> Unit`), which the parser cannot read, is blanked before parsing, byte for byte, so the places printed stay the file's own, and a mutant that spans it, such as `(slot as? (@Composable () -> Unit))!!`, is written with the file's own text.
 - Swift: a function is a `func` with a body (an operator function, `static func ==`, is named by its operator), an initializer (`init`), `deinit`, a `subscript` with a body, and a property with a body: a computed property (getter and setter are one function), a `willSet`/`didSet` observer, or a property set to a closure (`let make = { … }`), also at the top of a file. A function or closure inside one is part of it. Stored properties without a body, a property's initial value (the `0` of `var count = 0 { didSet … }`), protocol requirements and attribute arguments (`@available(iOS 15, *)`) are left out. An initializer's `where` clause, which the parser cannot read when it spans lines, is blanked before parsing, byte for byte, so the places printed stay the file's own.
 
 ## Exit codes

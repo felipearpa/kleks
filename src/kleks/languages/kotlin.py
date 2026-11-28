@@ -8,8 +8,11 @@ get no mutant.
 
 Sites: `+`/`-`, `*`/`/`, `<`/`<=`, `>`/`>=`, `==`/`!=`, `===`/`!==` and
 `&&`/`||` swapped both ways; a prefix `!` or `-` deleted; `true`/`false` and
-the integer literals `0`/`1` swapped. Annotation arguments are constants, not
-code the function runs, so they hold no site.
+the integer literals `0`/`1` swapped. The condition of `if` and of an entry of
+a `when` without subject forced to `true` and to `false`, of `while` and
+`do … while` to `false`; `a ?: b` to `b` and to `(a)!!`; a call that is a
+statement of its own and not the last of its block deleted. Annotation
+arguments are constants, not code the function runs, so they hold no site.
 
 Node names are those of the fwcd/tree-sitter-kotlin grammar shipped in
 tree-sitter-language-pack 1.25.2. It gives the brackets of type arguments
@@ -42,12 +45,29 @@ _BINARY = {
 }
 # `!in` and `!is` hold a `!` too, under `check_expression`; `!!` is a token of its own.
 _DELETED = {"!", "-"}
+_COMMENTS = {"line_comment", "multiline_comment"}
+# Past spaces, line breaks and comments.
+_SEMICOLON = re.compile(rb"(?:\s|//[^\n]*|/\*.*?\*/)*;", re.DOTALL)
 
 
 def _blank(data: bytes) -> bytes:
     """Byte for byte, so offsets still match the file."""
 
     return _TYPE_ANNOTATION.sub(lambda found: b" " * len(found.group(0)), data)
+
+
+def _code(node) -> list:
+    return [c for c in node.named_children if c.type not in _COMMENTS]
+
+
+def _first(node):
+    code = _code(node)
+    return code[0] if code else None
+
+
+def _last(node):
+    code = _code(node)
+    return code[-1] if code else None
 
 
 def _replacement(node, text: str) -> str | None:
@@ -64,20 +84,83 @@ def _replacement(node, text: str) -> str | None:
     return None
 
 
-def _sites(data: bytes, node, function: Function) -> list[Site]:
-    found: list[Site] = []
-    stack = [node]
-    while stack:
-        current = stack.pop()
-        if current.type == "annotation":
-            continue
-        if current.child_count == 0:
-            text = node_text(data, current)
-            replacement = _replacement(current, text)
-            if replacement is not None:
-                found.append(Site(current.start_byte, current.end_byte, text, replacement, function))
-        stack.extend(reversed(current.children))
-    return found
+def _literal(condition) -> bool:
+    while condition.type == "parenthesized_expression" and _first(condition) is not None:
+        condition = _first(condition)
+    return condition.type == "boolean_literal"
+
+
+def _statement_end(data: bytes, end: int) -> int:
+    """With its `;`, which the grammar keeps out of the tree."""
+
+    found = _SEMICOLON.match(data, end)
+    return found.end() if found else end
+
+
+class _Sites:
+    """Texts come from `data`, the file's own bytes, never from the blanked copy that was parsed."""
+
+    def __init__(self, data: bytes, function: Function):
+        self.data = data
+        self.function = function
+        self.found: list[Site] = []
+
+    def text(self, node) -> str:
+        return node_text(self.data, node)
+
+    def add(self, start: int, end: int, replacement: str) -> None:
+        original = self.data[start:end].decode("utf-8")
+        self.found.append(Site(start, end, original, replacement, self.function))
+
+    def force(self, condition, *replacements: str) -> None:
+        if condition is None or _literal(condition):
+            return
+        for replacement in replacements:
+            self.add(condition.start_byte, condition.end_byte, replacement)
+
+    def delete(self, statements) -> None:
+        """Each call that is a statement of its own, but the last: it is the block's value."""
+
+        for statement in _code(statements)[:-1]:
+            if statement.type == "call_expression":
+                self.add(statement.start_byte, _statement_end(self.data, statement.end_byte), "")
+
+    def fallback(self, elvis) -> None:
+        left, right = _first(elvis), _last(elvis)
+        self.add(elvis.start_byte, elvis.end_byte, self.text(right))
+        # `x as? T ?: b` to `x as? T!!` would parse as a cast to `T!!`.
+        self.add(elvis.start_byte, elvis.end_byte, f"({self.text(left)})!!")
+
+    def walk(self, node) -> None:
+        stack = [node]
+        while stack:
+            current = stack.pop()
+            kind = current.type
+            if kind == "annotation":
+                continue
+            if kind == "if_expression":
+                self.force(_first(current), "true", "false")
+            elif kind == "while_statement":
+                # A `while` forced to `true` would not end.
+                self.force(_first(current), "false")
+            elif kind == "do_while_statement":
+                # The body comes first, the condition last.
+                self.force(_last(current), "false")
+            elif kind == "when_entry" and child(current.parent, "when_subject") is None:
+                # An entry of a `when` with a subject holds a pattern, which has no value to force.
+                for condition in current.children:
+                    if condition.type == "when_condition":
+                        self.force(_first(condition), "true", "false")
+            elif kind == "elvis_expression":
+                self.fallback(current)
+            elif kind == "statements":
+                self.delete(current)
+            elif current.child_count == 0:
+                text = self.text(current)
+                replacement = _replacement(current, text)
+                if replacement is not None:
+                    self.add(current.start_byte, current.end_byte, replacement)
+            stack.extend(reversed(current.children))
 
 
 def _function(data: bytes, node) -> Function | None:
@@ -88,18 +171,19 @@ def _function(data: bytes, node) -> Function | None:
 
 
 def _read(data: bytes) -> Reading:
-    blanked = _blank(data)
-    tree = parse(blanked, "kotlin")
+    tree = parse(_blank(data), "kotlin")
     sites: list[Site] = []
     functions: list[Function] = []
     stack = [tree.root_node]
     while stack:
         node = stack.pop()
         if node.type == "function_declaration":
-            function = _function(blanked, node)
+            function = _function(data, node)
             if function is not None:
                 functions.append(function)
-                sites.extend(_sites(blanked, node, function))
+                walked = _Sites(data, function)
+                walked.walk(node)
+                sites.extend(walked.found)
             continue
         if node.type in _NESTING:
             continue
