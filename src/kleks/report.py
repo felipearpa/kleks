@@ -2,6 +2,7 @@
 """One line per mutant, per function with none, and per function none of whose mutants is reached."""
 
 from kleks.model import Function, Mutant
+from kleks.mutant import DID_NOT_COMPILE
 
 _WIDTH = 40
 
@@ -24,9 +25,19 @@ def line(mutant: Mutant) -> str:
     return f"{mutant.path}:{mutant.line}:{mutant.column}  {change(mutant)}  {mutant.site.function.name}"
 
 
+def _place(path: str, function: Function) -> str:
+    return f"{path}:{function.start_line}"
+
+
 def no_mutant(path: str, function: Function) -> str:
-    return f"{path}:{function.start_line}  no mutant  {function.name}"
+    return f"{_place(path, function)}  no mutant  {function.name}"
 
 
 def not_reached(path: str, function: Function, count: int) -> str:
-    return f"{path}:{function.start_line}  {count} mutant{'' if count == 1 else 's'}  {function.name}"
+    return f"{_place(path, function)}  {count} mutant{'' if count == 1 else 's'}  {function.name}"
+
+
+def status(outcome: str, text: str) -> str:
+    """`text` after its status, padded to the longest so the texts line up."""
+
+    return f"{outcome:<{len(DID_NOT_COMPILE)}}  {text}"

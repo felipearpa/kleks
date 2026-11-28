@@ -27,7 +27,8 @@ argument, `T(Count = 1)`, is an `=` infix_op too.
 from pathlib import PurePosixPath
 
 from kleks import pairs
-from kleks.model import Function, Reading, Site
+from kleks.model import Function, Reading
+from kleks.sites import Sites
 from kleks.spec import LanguageSpec
 from kleks.treesitter import child, end_line, node_text, parse, start_line
 
@@ -104,21 +105,8 @@ def _filled(node) -> bool:
     return node.text.lstrip(b"$@").removeprefix(quote).removesuffix(quote) != b""
 
 
-class _Sites:
-    def __init__(self, data: bytes, function: Function):
-        self.data = data
-        self.function = function
-        self.found: list[Site] = []
-
-    def add(self, start: int, end: int, replacement: str) -> None:
-        original = self.data[start:end].decode("utf-8")
-        self.found.append(Site(start, end, original, replacement, self.function))
-
-    def force(self, condition, *replacements: str) -> None:
-        if condition is None or _literal(condition):
-            return
-        for replacement in replacements:
-            self.add(condition.start_byte, condition.end_byte, replacement)
+class _Sites(Sites):
+    literal = staticmethod(_literal)
 
     def delete(self, sequence: list) -> None:
         """The first of a sequence when it is a call; the last, the sequence's value, is never first."""

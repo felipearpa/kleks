@@ -34,7 +34,7 @@ from kleks.lock import Held, Lock, hold
 from kleks.model import Function, Mutant
 from kleks.mutant import DID_NOT_COMPILE, KILLED, NOT_REACHED, SURVIVED, TIMED_OUT, attempt
 from kleks.paths import display_path
-from kleks.report import line, no_mutant, not_reached
+from kleks.report import line, no_mutant, not_reached, status
 from kleks.scan import NOT_UTF8, PARSE_ERRORS, UNREADABLE, scan
 from kleks.treesitter import ParserUnavailable
 
@@ -450,7 +450,7 @@ def _mutate(
         statuses[outcome.status] += 1
         longest = max(longest or 0.0, outcome.seconds)
         if outcome.status != KILLED:
-            print(f"{outcome.status:<{len(DID_NOT_COMPILE)}}  {line(mutant)}", flush=True)
+            print(status(outcome.status, line(mutant)), flush=True)
     tally = _tally(statuses, unreported, longest)
     # Also rebuilds the original, so the copy's binaries are the project's.
     trusted = _baseline(run, root, copy, options, "after the last mutant")
@@ -540,7 +540,7 @@ def _name_idle(mutant: Mutant, idle: dict[tuple[str, Function], int]) -> None:
 
     key = (mutant.path, mutant.site.function)
     if key in idle:
-        print(f"{NOT_REACHED:<{len(DID_NOT_COMPILE)}}  {not_reached(mutant.path, key[1], idle.pop(key))}", flush=True)
+        print(status(NOT_REACHED, not_reached(mutant.path, key[1], idle.pop(key))), flush=True)
 
 
 def _tally(statuses: dict[str, int], unreported: set[str], longest: float | None) -> list[str]:

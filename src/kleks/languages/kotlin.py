@@ -25,6 +25,7 @@ from pathlib import PurePosixPath
 
 from kleks import pairs
 from kleks.model import Function, Reading, Site
+from kleks.sites import Sites
 from kleks.spec import LanguageSpec
 from kleks.treesitter import child, end_line, node_text, parse, start_line
 
@@ -45,8 +46,8 @@ _BINARY = {
 }
 # `!in` and `!is` hold a `!` too, under `check_expression`; `!!` is a token of its own.
 _DELETED = {"!", "-"}
-_COMMENTS = {"line_comment", "multiline_comment"}
-# Past spaces, line breaks and comments.
+_COMMENTS = frozenset({"line_comment", "multiline_comment"})
+# A statement's `;`, which the grammar keeps out of the tree, past spaces, line breaks and comments.
 _SEMICOLON = re.compile(rb"(?:\s|//[^\n]*|/\*.*?\*/)*;", re.DOTALL)
 
 
@@ -54,20 +55,6 @@ def _blank(data: bytes) -> bytes:
     """Byte for byte, so offsets still match the file."""
 
     return _TYPE_ANNOTATION.sub(lambda found: b" " * len(found.group(0)), data)
-
-
-def _code(node) -> list:
-    return [c for c in node.named_children if c.type not in _COMMENTS]
-
-
-def _first(node):
-    code = _code(node)
-    return code[0] if code else None
-
-
-def _last(node):
-    code = _code(node)
-    return code[-1] if code else None
 
 
 def _replacement(node, text: str) -> str | None:
@@ -84,49 +71,33 @@ def _replacement(node, text: str) -> str | None:
     return None
 
 
-def _literal(condition) -> bool:
-    while condition.type == "parenthesized_expression" and _first(condition) is not None:
-        condition = _first(condition)
-    return condition.type == "boolean_literal"
+class _Sites(Sites):
+    comments = _COMMENTS
+    semicolon = _SEMICOLON
+    replacement = staticmethod(_replacement)
 
+    def first(self, node):
+        code = self.code(node)
+        return code[0] if code else None
 
-def _statement_end(data: bytes, end: int) -> int:
-    """With its `;`, which the grammar keeps out of the tree."""
+    def last(self, node):
+        code = self.code(node)
+        return code[-1] if code else None
 
-    found = _SEMICOLON.match(data, end)
-    return found.end() if found else end
-
-
-class _Sites:
-    """Texts come from `data`, the file's own bytes, never from the blanked copy that was parsed."""
-
-    def __init__(self, data: bytes, function: Function):
-        self.data = data
-        self.function = function
-        self.found: list[Site] = []
-
-    def text(self, node) -> str:
-        return node_text(self.data, node)
-
-    def add(self, start: int, end: int, replacement: str) -> None:
-        original = self.data[start:end].decode("utf-8")
-        self.found.append(Site(start, end, original, replacement, self.function))
-
-    def force(self, condition, *replacements: str) -> None:
-        if condition is None or _literal(condition):
-            return
-        for replacement in replacements:
-            self.add(condition.start_byte, condition.end_byte, replacement)
+    def literal(self, condition) -> bool:
+        while condition.type == "parenthesized_expression" and self.first(condition) is not None:
+            condition = self.first(condition)
+        return condition.type == "boolean_literal"
 
     def delete(self, statements) -> None:
         """Each call that is a statement of its own, but the last: it is the block's value."""
 
-        for statement in _code(statements)[:-1]:
+        for statement in self.code(statements)[:-1]:
             if statement.type == "call_expression":
-                self.add(statement.start_byte, _statement_end(self.data, statement.end_byte), "")
+                self.add(statement.start_byte, self.statement_end(statement.end_byte), "")
 
     def fallback(self, elvis) -> None:
-        left, right = _first(elvis), _last(elvis)
+        left, right = self.first(elvis), self.last(elvis)
         self.add(elvis.start_byte, elvis.end_byte, self.text(right))
         # `x as? T ?: b` to `x as? T!!` would parse as a cast to `T!!`.
         self.add(elvis.start_byte, elvis.end_byte, f"({self.text(left)})!!")
@@ -139,27 +110,24 @@ class _Sites:
             if kind == "annotation":
                 continue
             if kind == "if_expression":
-                self.force(_first(current), "true", "false")
+                self.force(self.first(current), "true", "false")
             elif kind == "while_statement":
                 # A `while` forced to `true` would not end.
-                self.force(_first(current), "false")
+                self.force(self.first(current), "false")
             elif kind == "do_while_statement":
                 # The body comes first, the condition last.
-                self.force(_last(current), "false")
+                self.force(self.last(current), "false")
             elif kind == "when_entry" and child(current.parent, "when_subject") is None:
                 # An entry of a `when` with a subject holds a pattern, which has no value to force.
                 for condition in current.children:
                     if condition.type == "when_condition":
-                        self.force(_first(condition), "true", "false")
+                        self.force(self.first(condition), "true", "false")
             elif kind == "elvis_expression":
                 self.fallback(current)
             elif kind == "statements":
                 self.delete(current)
             elif current.child_count == 0:
-                text = self.text(current)
-                replacement = _replacement(current, text)
-                if replacement is not None:
-                    self.add(current.start_byte, current.end_byte, replacement)
+                self.token(current)
             stack.extend(reversed(current.children))
 
 
