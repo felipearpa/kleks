@@ -16,6 +16,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
+from kleks.llvm import is_derived_data, profile_folder, result_bundles
 from kleks.lock import hold, path_of
 from kleks.paths import anchor, cache, held, holds
 
@@ -135,6 +136,44 @@ def _bring(source: Path, target: Path, root: Path, copy: Path) -> None:
 def _same(one: Path, other: Path) -> bool:
     # Read both: most mutants keep the file's size, and a build can keep its time.
     return one.stat().st_size == other.stat().st_size and one.read_bytes() == other.read_bytes()
+
+
+def clear(copy: Path, reports: list[str]) -> None:
+    """Delete each report path in `copy`, so the report read is the one the coverage command writes next.
+
+    The one place kleks deletes inside the copy's build output: a report there
+    stays from run to run, and a build tool finding it up to date would not
+    write it again. Of Xcode derived data only the coverage profiles and the
+    test result bundles, which every test run adds and nothing prunes, are
+    deleted: its build products are the build the mutants use.
+
+    A link on the way to a report path can lead out of the copy, since only
+    links into the project are rewritten: every path is checked before any is
+    deleted, and OutsideCopy names the first that leads out.
+    """
+
+    inside = copy.resolve()
+    targets: list[Path] = []
+    for report in reports:
+        path = copy / report
+        if not path.parent.resolve().is_relative_to(inside):
+            raise OutsideCopy(report)
+        if not path.is_symlink() and is_derived_data(path):
+            # A link there would lead the deletion, and the reading after it, out of the copy.
+            bundles = result_bundles(path)
+            if any(not bundle.parent.resolve().is_relative_to(inside) for bundle in bundles):
+                raise OutsideCopy(report)
+            targets.extend(bundles)
+            path = profile_folder(path)
+            if not path.resolve().is_relative_to(inside):
+                raise OutsideCopy(report)
+        targets.append(path)
+    for path in targets:
+        delete_tree(path)
+
+
+class OutsideCopy(Exception):
+    """A report path a link leads out of the copy."""
 
 
 # Adapted from mutator's src/mutator/workers.py (0BSD): delete_tree.

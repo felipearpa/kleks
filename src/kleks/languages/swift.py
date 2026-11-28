@@ -10,8 +10,13 @@ properties without a body get no mutant, and a property's initializer
 
 Sites: `+`/`-`, `*`/`/`, `<`/`<=`, `>`/`>=`, `==`/`!=`, `===`/`!==` and
 `&&`/`||` swapped both ways; a prefix `!` or `-` deleted; `true`/`false` and
-the integer literals `0`/`1` swapped. Attribute arguments
-(`@available(iOS 15, *)`) are not code the function runs, so they hold no site.
+the integer literals `0`/`1` swapped. Each condition of `if` and `guard`,
+and of a ternary, forced to `true` and to `false`, of `while` and
+`repeat … while` to `false`; a condition that binds (`if let`, `guard let`,
+`if case`) or is `#available` is left alone. `a ?? b` to `b` and to `(a)!`;
+a call that is a statement of its own and not the last of its block deleted.
+Attribute arguments (`@available(iOS 15, *)`) are not code the function runs,
+so they hold no site.
 
 Node names are those of the alex-pinkus/tree-sitter-swift grammar shipped in
 tree-sitter-language-pack 1.25.2. It reads `<=`, `>=`, `!=` and `!==` as a
@@ -27,6 +32,7 @@ from pathlib import PurePosixPath
 
 from kleks import pairs
 from kleks.model import Function, Reading, Site
+from kleks.sites import Sites
 from kleks.spec import LanguageSpec
 from kleks.treesitter import child, end_line, node_text, parse, start_line
 
@@ -54,6 +60,11 @@ _BINARY = {
 }
 _CUSTOM = {"<=", ">=", "!=", "!=="}
 _DELETED = {"bang", "-"}
+_COMMENTS = frozenset({"comment", "multiline_comment"})
+# Arguments of `@available(iOS 15, *)` and `#available(iOS 15, *)`: constants, not code the function runs.
+_CONSTANTS = {"attribute", "availability_condition"}
+# A statement's `;`, which the grammar keeps out of the tree. It reads one right after a statement or after a block comment, never after a space.
+_SEMICOLON = re.compile(rb"(?:\s*/\*.*?\*/)*;", re.DOTALL)
 
 
 def _blank(data: bytes) -> bytes:
@@ -155,21 +166,80 @@ def _replacement(node, text: str) -> str | None:
     return None
 
 
-def _sites(data: bytes, nodes, function: Function) -> list[Site]:
-    found: list[Site] = []
-    stack = list(reversed(nodes))
-    while stack:
-        current = stack.pop()
-        if current.type == "attribute":
-            continue
-        if current.child_count == 0 or current.type == "custom_operator":
-            text = node_text(data, current)
-            replacement = _replacement(current, text)
-            if replacement is not None:
-                found.append(Site(current.start_byte, current.end_byte, text, replacement, function))
-            continue
-        stack.extend(reversed(current.children))
-    return found
+def _conditions(node) -> list:
+    """The grammar lists a statement's conditions flat, up to its `{` or `else`:
+    a clause between commas is one node when it is an expression or
+    `#available`, and more when it binds (`let y = z`, `let x`, `case .a = b`).
+    A clause that binds, and `#available`, are dropped: they have no value to force.
+    """
+
+    clauses: list[list] = [[]]
+    for part in node.children[1:]:
+        if part.type in ("{", "else"):
+            break
+        if part.type == ",":
+            clauses.append([])
+        elif part.type not in _COMMENTS:
+            clauses[-1].append(part)
+    return [clause[0] for clause in clauses if len(clause) == 1 and clause[0].type != "availability_condition"]
+
+
+def _is_defer(data: bytes, call) -> bool:
+    """`defer { … }`, which the grammar reads as a call of `defer` with a trailing closure."""
+
+    return node_text(data, call.children[0]) == "defer"
+
+
+class _Sites(Sites):
+    comments = _COMMENTS
+    semicolon = _SEMICOLON
+    replacement = staticmethod(_replacement)
+
+    def literal(self, condition) -> bool:
+        # `(true)` is a `tuple_expression` of one value.
+        while condition.type == "tuple_expression" and len(self.code(condition)) == 1:
+            condition = self.code(condition)[0]
+        return condition.type == "boolean_literal"
+
+    def delete(self, statements) -> None:
+        """All but the last, which may be the block's value."""
+
+        for statement in self.code(statements)[:-1]:
+            if statement.type == "call_expression" and not _is_defer(self.data, statement):
+                self.add(statement.start_byte, self.statement_end(statement.end_byte), "")
+
+    def fallback(self, coalescing) -> None:
+        value = coalescing.child_by_field_name("value")
+        self.add(coalescing.start_byte, coalescing.end_byte, self.text(coalescing.child_by_field_name("if_nil")))
+        # `x as? T ?? d` to `x as? T!` would unwrap the type, not the cast.
+        self.add(coalescing.start_byte, coalescing.end_byte, f"({self.text(value)})!")
+
+    def walk(self, nodes) -> None:
+        stack = list(reversed(nodes))
+        while stack:
+            current = stack.pop()
+            kind = current.type
+            if kind in _CONSTANTS:
+                continue
+            if kind in ("if_statement", "guard_statement"):
+                for condition in _conditions(current):
+                    self.force(condition, "true", "false")
+            elif kind == "while_statement":
+                # A `while` forced to `true` would not end.
+                for condition in _conditions(current):
+                    self.force(condition, "false")
+            elif kind == "repeat_while_statement":
+                self.force(current.child_by_field_name("condition"), "false")
+            elif kind == "ternary_expression":
+                self.force(current.child_by_field_name("condition"), "true", "false")
+            elif kind == "nil_coalescing_expression":
+                self.fallback(current)
+            elif kind == "statements":
+                self.delete(current)
+            elif current.child_count == 0 or kind == "custom_operator":
+                self.token(current)
+                continue
+            stack.extend(reversed(current.children))
 
 
 def _is_closure_value(node) -> bool:
@@ -217,19 +287,23 @@ def _read(data: bytes) -> Reading:
     blanked = _without_init_where_clauses(data)
     tree = parse(blanked, "swift")
     sites: list[Site] = []
+    functions: list[Function] = []
     stack = [tree.root_node]
     while stack:
         node = stack.pop()
-        entry = _entry(blanked, node)
+        entry = _entry(data, node)
         if entry is not None:
             name, nodes = entry
             function = Function(name=name, start_line=start_line(node), end_line=end_line(node))
-            sites.extend(_sites(blanked, nodes, function))
+            functions.append(function)
+            walked = _Sites(data, function)
+            walked.walk(nodes)
+            sites.extend(walked.found)
             continue
         if node.type in _NESTING:
             continue
         stack.extend(reversed(node.children))
-    return Reading(sites=sites, has_error=tree.root_node.has_error)
+    return Reading(sites=sites, has_error=tree.root_node.has_error, functions=functions)
 
 
 # SwiftPM's and Xcode's build output. `Pods` and `Carthage` hold dependencies a

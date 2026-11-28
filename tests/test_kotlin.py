@@ -45,7 +45,7 @@ def test_table_rows(body, expected):
         "val x = listOf<Int>(a)",
         "val m: Map<String, List<Int>> = mapOf()",
         "val x = g(2, 10, 0.0, 1.0, 0x1, 0b1, 1_0, 'a', \"0\")",
-        "val x = a ?: b!!",
+        "val x = b!!",
         "val x = a !in b",
         "val x = c !is String",
         "val x = a % b",
@@ -80,7 +80,20 @@ fun Frame(content: @Composable () -> Unit, slot: @Composable (() -> Unit)? = nul
     if (slot != null) slot()
 }
 """
-    assert sites(source) == [("!=", "==", "Frame")]
+    assert sites(source) == [
+        ("slot != null", "true", "Frame"),
+        ("slot != null", "false", "Frame"),
+        ("!=", "==", "Frame"),
+    ]
+
+
+def test_whole_site_keeps_a_blanked_annotation():
+    source = "fun f(slot: Any?) {\n    val c = slot as? (@Composable () -> Unit) ?: {}\n}\n"
+
+    assert sites(source) == [
+        ("slot as? (@Composable () -> Unit) ?: {}", "{}", "f"),
+        ("slot as? (@Composable () -> Unit) ?: {}", "(slot as? (@Composable () -> Unit))!!", "f"),
+    ]
 
 
 def test_annotation_argument_is_no_site():
@@ -164,3 +177,89 @@ def test_skip_rules(tmp_path):
     assert selected(tmp_path, "src/main/kotlin/FooTest.kt") == ([], [("src/main/kotlin/FooTest.kt", "is test code")])
     # The current directory's own name is a possible `src` parent, never a reason to leave code out.
     assert selected(tmp_path / "checkout/build", ".") == (["src/main/kotlin/Keep.kt"], [])
+
+
+def test_a_function_without_a_site_is_read():
+    reading = SPEC.read(b"fun label(x: String) = x\n\nfun total(a: Int, b: Int) = a + b\n")
+
+    assert {site.function.name for site in reading.sites} == {"total"}
+
+    assert [(function.name, function.start_line, function.end_line) for function in reading.functions] == [
+        ("label", 1, 1),
+        ("total", 3, 3),
+    ]
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("if (a) g() else h()", [("a", "true"), ("a", "false")]),
+        ("val x = if (a) 1 else 2", [("a", "true"), ("a", "false"), ("1", "0")]),
+        ("when {\n    a -> g()\n    else -> h()\n}", [("a", "true"), ("a", "false")]),
+        ("while (a) { }", [("a", "false")]),
+        ("do { } while (a)", [("a", "false")]),
+    ],
+)
+def test_forced_condition(body, expected):
+    assert changes(body) == expected
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("while (true) { }", [("true", "false")]),
+        ("while ((true)) { }", [("true", "false")]),
+        ("if (false) { }", [("false", "true")]),
+        ("when (s) {\n    a -> g()\n    else -> h()\n}", []),
+    ],
+)
+def test_condition_left_alone(body, expected):
+    assert changes(body) == expected
+
+
+def test_fallback():
+    assert changes("val x = a ?: b") == [("a ?: b", "b"), ("a ?: b", "(a)!!")]
+
+
+def test_fallback_after_a_cast():
+    assert changes("val x = y as? T ?: b") == [("y as? T ?: b", "b"), ("y as? T ?: b", "(y as? T)!!")]
+
+
+def test_deleted_call():
+    assert changes("a()\nx?.b(1)\nlast()") == [("a()", ""), ("x?.b(1)", ""), ("1", "0")]
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("a(); last()", "a();"),
+        ("a() /* c */ ; last()", "a() /* c */ ;"),
+        ("a()\n;\nlast()", "a()\n;"),
+    ],
+)
+def test_deleted_call_takes_its_semicolon(body, expected):
+    assert changes(body) == [(expected, "")]
+
+
+def test_deleted_call_leaves_a_later_semicolon():
+    assert changes("a()\nval x = 2; last()") == [("a()", "")]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "last()",
+        "val x = 2\nlast()",
+        "x = 2\nlast()",
+        "run {\n    last()\n}",
+        "run { last() } // done",
+        "@Deprecated(\"x\", ReplaceWith(\"y\")) fun g() = 2\nlast()",
+        "@Suppress(\"X\") legacy()\nlast()",
+    ],
+)
+def test_no_deleted_call(body):
+    assert changes(body) == []
+
+
+def test_lambda_keeps_its_last_statement():
+    assert changes("run {\n    a()\n    b()\n}") == [("a()", "")]

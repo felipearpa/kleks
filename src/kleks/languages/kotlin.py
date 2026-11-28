@@ -8,8 +8,11 @@ get no mutant.
 
 Sites: `+`/`-`, `*`/`/`, `<`/`<=`, `>`/`>=`, `==`/`!=`, `===`/`!==` and
 `&&`/`||` swapped both ways; a prefix `!` or `-` deleted; `true`/`false` and
-the integer literals `0`/`1` swapped. Annotation arguments are constants, not
-code the function runs, so they hold no site.
+the integer literals `0`/`1` swapped. The condition of `if` and of an entry of
+a `when` without subject forced to `true` and to `false`, of `while` and
+`do … while` to `false`; `a ?: b` to `b` and to `(a)!!`; a call that is a
+statement of its own and not the last of its block deleted. Annotation
+arguments are constants, not code the function runs, so they hold no site.
 
 Node names are those of the fwcd/tree-sitter-kotlin grammar shipped in
 tree-sitter-language-pack 1.25.2. It gives the brackets of type arguments
@@ -22,6 +25,7 @@ from pathlib import PurePosixPath
 
 from kleks import pairs
 from kleks.model import Function, Reading, Site
+from kleks.sites import Sites
 from kleks.spec import LanguageSpec
 from kleks.treesitter import child, end_line, node_text, parse, start_line
 
@@ -42,6 +46,9 @@ _BINARY = {
 }
 # `!in` and `!is` hold a `!` too, under `check_expression`; `!!` is a token of its own.
 _DELETED = {"!", "-"}
+_COMMENTS = frozenset({"line_comment", "multiline_comment"})
+# A statement's `;`, which the grammar keeps out of the tree, past spaces, line breaks and comments.
+_SEMICOLON = re.compile(rb"(?:\s|//[^\n]*|/\*.*?\*/)*;", re.DOTALL)
 
 
 def _blank(data: bytes) -> bytes:
@@ -64,20 +71,64 @@ def _replacement(node, text: str) -> str | None:
     return None
 
 
-def _sites(data: bytes, node, function: Function) -> list[Site]:
-    found: list[Site] = []
-    stack = [node]
-    while stack:
-        current = stack.pop()
-        if current.type == "annotation":
-            continue
-        if current.child_count == 0:
-            text = node_text(data, current)
-            replacement = _replacement(current, text)
-            if replacement is not None:
-                found.append(Site(current.start_byte, current.end_byte, text, replacement, function))
-        stack.extend(reversed(current.children))
-    return found
+class _Sites(Sites):
+    comments = _COMMENTS
+    semicolon = _SEMICOLON
+    replacement = staticmethod(_replacement)
+
+    def first(self, node):
+        code = self.code(node)
+        return code[0] if code else None
+
+    def last(self, node):
+        code = self.code(node)
+        return code[-1] if code else None
+
+    def literal(self, condition) -> bool:
+        while condition.type == "parenthesized_expression" and self.first(condition) is not None:
+            condition = self.first(condition)
+        return condition.type == "boolean_literal"
+
+    def delete(self, statements) -> None:
+        """Each call that is a statement of its own, but the last: it is the block's value."""
+
+        for statement in self.code(statements)[:-1]:
+            if statement.type == "call_expression":
+                self.add(statement.start_byte, self.statement_end(statement.end_byte), "")
+
+    def fallback(self, elvis) -> None:
+        left, right = self.first(elvis), self.last(elvis)
+        self.add(elvis.start_byte, elvis.end_byte, self.text(right))
+        # `x as? T ?: b` to `x as? T!!` would parse as a cast to `T!!`.
+        self.add(elvis.start_byte, elvis.end_byte, f"({self.text(left)})!!")
+
+    def walk(self, node) -> None:
+        stack = [node]
+        while stack:
+            current = stack.pop()
+            kind = current.type
+            if kind == "annotation":
+                continue
+            if kind == "if_expression":
+                self.force(self.first(current), "true", "false")
+            elif kind == "while_statement":
+                # A `while` forced to `true` would not end.
+                self.force(self.first(current), "false")
+            elif kind == "do_while_statement":
+                # The body comes first, the condition last.
+                self.force(self.last(current), "false")
+            elif kind == "when_entry" and child(current.parent, "when_subject") is None:
+                # An entry of a `when` with a subject holds a pattern, which has no value to force.
+                for condition in current.children:
+                    if condition.type == "when_condition":
+                        self.force(self.first(condition), "true", "false")
+            elif kind == "elvis_expression":
+                self.fallback(current)
+            elif kind == "statements":
+                self.delete(current)
+            elif current.child_count == 0:
+                self.token(current)
+            stack.extend(reversed(current.children))
 
 
 def _function(data: bytes, node) -> Function | None:
@@ -88,21 +139,24 @@ def _function(data: bytes, node) -> Function | None:
 
 
 def _read(data: bytes) -> Reading:
-    blanked = _blank(data)
-    tree = parse(blanked, "kotlin")
+    tree = parse(_blank(data), "kotlin")
     sites: list[Site] = []
+    functions: list[Function] = []
     stack = [tree.root_node]
     while stack:
         node = stack.pop()
         if node.type == "function_declaration":
-            function = _function(blanked, node)
+            function = _function(data, node)
             if function is not None:
-                sites.extend(_sites(blanked, node, function))
+                functions.append(function)
+                walked = _Sites(data, function)
+                walked.walk(node)
+                sites.extend(walked.found)
             continue
         if node.type in _NESTING:
             continue
         stack.extend(reversed(node.children))
-    return Reading(sites=sites, has_error=tree.root_node.has_error)
+    return Reading(sites=sites, has_error=tree.root_node.has_error, functions=functions)
 
 
 _BUILD = frozenset({"build", ".gradle"})

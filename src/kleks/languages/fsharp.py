@@ -9,26 +9,34 @@ another stays part of it. Other values get no mutant. One node holds a whole
 
 Sites: `+`/`-`, `*`/`/`, `<`/`<=`, `>`/`>=`, `=`/`<>` and `&&`/`||` swapped
 both ways; `not` and a prefix `-` deleted, `|> not` with its pipe;
-`true`/`false` and the integer literals `0`/`1` swapped. Patterns hold no site.
+`true`/`false` and the integer literals `0`/`1` swapped. The condition of
+`if`, `elif` and an arm's `when` forced to `true` and to `false`, of `while`
+to `false`; `Some x` to `None`; a call that is not the last of a sequence
+deleted; a string literal that is not empty to `""`. Patterns and attributes
+hold no site.
 
 Node names are those of the F# grammar shipped in tree-sitter-language-pack
 1.25.2. It reads a binding's `=` as a token of its own and an expression's as
 an `infix_op`, which wraps `+`, `-` and `=` one level deeper. It reads the
 arms after the first of a `match` written on one line as infix expressions
-whose operators include `->` and `|`, patterns and all, so such an
-expression holds no site. A method call's named argument, `T(Count = 1)`, is
-an `=` infix_op too.
+whose operators include `->` and `|`, patterns and all, so such a `match`
+holds no site, its first arm's guard neither. A method call's named
+argument, `T(Count = 1)`, is an `=` infix_op too.
 """
 
 from pathlib import PurePosixPath
 
 from kleks import pairs
-from kleks.model import Function, Reading, Site
+from kleks.model import Function, Reading
+from kleks.sites import Sites
 from kleks.spec import LanguageSpec
 from kleks.treesitter import child, end_line, node_text, parse, start_line
 
 _SWAPS = pairs.SWAPS | pairs.both_ways(("=", "<>"))
 _PATTERNS = {"argument_patterns", "function_declaration_left", "value_declaration_left"}
+_SKIPPED = _PATTERNS | {"attributes"}
+# A byte string, `"…"B`, is a `bytearray`.
+_STRINGS = {"string", "verbatim_string", "triple_quoted_string"}
 _BODIES = {"function_or_value_defn", "method_or_prop_defn"}
 _LAMBDAS = {"fun_expression", "function_expression"}
 _NAME_NODES = ("identifier", "active_pattern", "op_identifier")
@@ -73,27 +81,69 @@ def _not(node) -> bool:
     return node.type == "long_identifier_or_op" and node.text == b"not"
 
 
-class _Sites:
-    def __init__(self, data: bytes, function: Function):
-        self.data = data
-        self.function = function
-        self.found: list[Site] = []
+def _some(node) -> bool:
+    head = node.children[0]
+    return head.type == "long_identifier_or_op" and head.text == b"Some" and node.named_child_count == 2
 
-    def add(self, start: int, end: int, replacement: str) -> None:
-        original = self.data[start:end].decode("utf-8")
-        self.found.append(Site(start, end, original, replacement, self.function))
+
+def _literal(condition) -> bool:
+    inner = _unwrap(condition)
+    return inner is not None and inner.type == "const" and child(inner, "bool") is not None
+
+
+def _call(node) -> bool:
+    """A call, a pipeline into one, or `do` / `do!` of one; a `do` block is no call."""
+
+    if node.type == "do_expression":
+        return _call(node.children[-1])
+    return node.type == "application_expression" or (node.type == "infix_expression" and _op(node) == "|>")
+
+
+def _filled(node) -> bool:
+    # One delimiter off each end, no more: `@""""` holds a quote.
+    quote = b'"""' if node.type == "triple_quoted_string" else b'"'
+    return node.text.lstrip(b"$@").removeprefix(quote).removesuffix(quote) != b""
+
+
+class _Sites(Sites):
+    literal = staticmethod(_literal)
+
+    def delete(self, sequence: list) -> None:
+        """The first of a sequence when it is a call; the last, the sequence's value, is never first."""
+
+        first, separator = sequence[0], sequence[1]
+        if not _call(first):
+            return
+        # `a (); b ()` on one line: `a ();` goes, or `; b ()` would be left.
+        end = separator.end_byte if separator.type == ";" and separator.text else first.end_byte
+        self.add(first.start_byte, end, "")
 
     def walk(self, node) -> None:
         stack = [node]
         while stack:
             current = stack.pop()
-            if current.type in _PATTERNS or current.type.endswith("_pattern"):
+            if current.type in _SKIPPED or current.type.endswith("_pattern"):
                 continue
             children = current.children
             if current.type == "rule":
+                block = current.child_by_field_name("block")
+                if block is not None and _misread_arms(block):
+                    continue
                 # The pattern before `when` or `->`; the guard is an expression.
                 at = next((i for i, c in enumerate(children) if c.type in {"when", "->"}), len(children))
                 children = children[at:]
+                self.force(current.child_by_field_name("guard"), "true", "false")
+            elif current.type in {"if_expression", "elif_expression"}:
+                self.force(current.child_by_field_name("guard"), "true", "false")
+            elif current.type == "while_expression":
+                # A `while` forced to `true` would not end.
+                self.force(current.children[1], "false")
+            elif current.type == "sequential_expression":
+                self.delete(children)
+            elif current.type in _STRINGS and _filled(current):
+                self.add(current.start_byte, current.end_byte, '""')
+            elif current.type == "application_expression" and _some(current):
+                self.add(current.start_byte, current.end_byte, "None")
             elif current.type == "infix_expression":
                 if _misread_arms(current):
                     continue
@@ -229,37 +279,40 @@ def _member_name(data: bytes, defn) -> str | None:
     return node_text(data, ident) if ident is not None else None
 
 
-def _function_sites(data: bytes, defn) -> list[Site]:
-    found: list[Site] = []
+def _function_sites(data: bytes, defn) -> list[_Sites]:
+    """Each function `defn` defines, with its sites."""
+
     if defn.type == "function_or_value_defn":
+        found: list[_Sites] = []
         for start, left, body in _bindings(defn):
             name = _binding_name(data, left, body)
             if name is not None:
                 sites = _Sites(data, Function(name, start_line(start), end_line(body)))
                 sites.walk(body)
-                found += sites.found
+                found.append(sites)
         return found
     name = _member_name(data, defn)
     equals = child(defn, "=")
     if name is None or equals is None:
-        return found
+        return []
     owner = defn.parent if defn.parent is not None else defn
     sites = _Sites(data, Function(name, start_line(owner), end_line(defn)))
     for node in defn.children[defn.children.index(equals) + 1 :]:
         sites.walk(node)
-    return sites.found
+    return [sites]
 
 
 def _read(data: bytes) -> Reading:
     tree = parse(data, "fsharp")
-    sites: list[Site] = []
+    read: list[_Sites] = []
     stack = [tree.root_node]
     while stack:
         node = stack.pop()
         if node.type in _BODIES and not _is_nested(node):
-            sites += _function_sites(data, node)
+            read += _function_sites(data, node)
         stack.extend(reversed(node.children))
-    return Reading(sites=sorted(sites, key=lambda site: site.start), has_error=tree.root_node.has_error)
+    sites = sorted((site for function in read for site in function.found), key=lambda site: site.start)
+    return Reading(sites=sites, has_error=tree.root_node.has_error, functions=[function.function for function in read])
 
 
 # .NET build output.

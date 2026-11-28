@@ -15,6 +15,8 @@ SURVIVED = "survived"
 TIMED_OUT = "timed out"
 DID_NOT_COMPILE = "did not compile"
 KILLED = "killed"
+# Not built nor tested: the coverage command did not run its line.
+NOT_REACHED = "not reached"
 
 
 @dataclass(frozen=True)

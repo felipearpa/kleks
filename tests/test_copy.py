@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 import pytest
 
 from kleks.cli import run
-from kleks.copy import copy_of, update
+from kleks.copy import OutsideCopy, clear, copy_of, update
 from kleks.lock import hold, path_of
 from kleks.discover import output as discovered
 from helpers import write
@@ -227,6 +227,124 @@ def test_each_language_output_and_a_named_one_are_left_out(trees):
     assert kept.read_text() == "copy's restore\n"
     assert kept.stat().st_mtime == OLD
     assert session.stat().st_mtime == OLD
+
+
+def test_clear_deletes_only_the_report_paths(tmp_path):
+    copy = tmp_path / "copy"
+    write(copy, "core/build/reports/kover/reportDebug.xml", "<report/>")
+    write(copy, "core/build/reports/kover/reportRelease.xml", "<report/>")
+    write(copy, "core/build/classes/Orders.class", "built")
+    write(copy, "results/one/report.xml", "<report/>")
+    write(copy, "results/two/report.xml", "<report/>")
+    write(copy, "resultsKept/report.xml", "<report/>")
+
+    clear(copy, ["core/build/reports/kover/reportDebug.xml", "results", "missing/report.xml"])
+
+    assert sorted(path.relative_to(copy).as_posix() for path in copy.rglob("*") if path.is_file()) == [
+        "core/build/classes/Orders.class",
+        "core/build/reports/kover/reportRelease.xml",
+        "resultsKept/report.xml",
+    ]
+
+
+def test_clear_deletes_only_derived_data_profiles(tmp_path):
+    copy = tmp_path / "copy"
+    write(copy, "Core/DerivedData/Build/ProfileData/B2F2EDFE/Coverage.profdata", "profile")
+    write(copy, "Core/DerivedData/Build/ProfileData/B2F2EDFE/default.profraw", "raw")
+    write(copy, "Core/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests", "binary")
+    write(copy, "Core/DerivedData/Build/Intermediates.noindex/Core.build/Ulid.o", "object")
+    write(copy, "Core/DerivedData/SourcePackages/checkouts/Lib/Package.swift", "manifest")
+    write(copy, "Core/Sources/Core/Ulid.swift", "source")
+
+    clear(copy, ["Core/DerivedData"])
+
+    assert sorted(path.relative_to(copy).as_posix() for path in copy.rglob("*") if path.is_file()) == [
+        "Core/DerivedData/Build/Intermediates.noindex/Core.build/Ulid.o",
+        "Core/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests",
+        "Core/DerivedData/SourcePackages/checkouts/Lib/Package.swift",
+        "Core/Sources/Core/Ulid.swift",
+    ]
+
+
+def test_clear_deletes_derived_data_test_results_and_keeps_the_rest(tmp_path):
+    copy = tmp_path / "copy"
+    write(copy, "Core/DerivedData/Logs/Test/Test-Core-2026.11.27_10-00-00--0500.xcresult/Info.plist", "older run")
+    write(copy, "Core/DerivedData/Logs/Test/Test-Core-2026.11.27_10-05-00--0500.xcresult/Data/data.0", "newer run")
+    write(copy, "Core/DerivedData/Logs/Test/LogStoreManifest.plist", "manifest")
+    write(copy, "Core/DerivedData/Logs/Build/Build.xcactivitylog", "build log")
+    write(copy, "Core/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests", "binary")
+    write(copy, "Core/DerivedData/Build/Intermediates.noindex/Core.build/Ulid.o", "object")
+    write(copy, "out/Logs/Test/Kept.xcresult/Info.plist", "not derived data")
+
+    clear(copy, ["Core/DerivedData"])
+
+    assert sorted(path.relative_to(copy).as_posix() for path in copy.rglob("*") if path.is_file()) == [
+        "Core/DerivedData/Build/Intermediates.noindex/Core.build/Ulid.o",
+        "Core/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests",
+        "Core/DerivedData/Logs/Build/Build.xcactivitylog",
+        "Core/DerivedData/Logs/Test/LogStoreManifest.plist",
+        "out/Logs/Test/Kept.xcresult/Info.plist",
+    ]
+
+
+def test_clear_refuses_test_results_linked_out_of_the_copy(tmp_path):
+    copy = tmp_path / "copy"
+    product = write(copy, "Core/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests", "binary")
+    shared = write(tmp_path, "shared/Test/Run.xcresult/Info.plist", "someone else's result")
+    (copy / "Core/DerivedData/Logs").mkdir(parents=True)
+    (copy / "Core/DerivedData/Logs/Test").symlink_to(shared.parent.parent)
+
+    with pytest.raises(OutsideCopy):
+        clear(copy, ["Core/DerivedData"])
+
+    assert shared.read_text() == "someone else's result"
+    assert product.exists()
+
+
+def test_clear_keeps_derived_data_without_profiles(tmp_path):
+    copy = tmp_path / "copy"
+    write(copy, "Core/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests", "binary")
+
+    clear(copy, ["Core/DerivedData"])
+
+    assert (copy / "Core/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests").exists()
+
+
+def test_clear_deletes_a_folder_above_derived_data_whole(tmp_path):
+    copy = tmp_path / "copy"
+    write(copy, "out/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests", "binary")
+    write(copy, "out/lcov.info", "SF:a\nend_of_record\n")
+
+    clear(copy, ["out"])
+
+    assert not (copy / "out").exists()
+
+
+def test_clear_refuses_profiles_linked_out_of_the_copy(tmp_path):
+    copy = tmp_path / "copy"
+    product = write(copy, "Core/DerivedData/Build/Products/Debug-iphonesimulator/CoreTests.xctest/CoreTests", "binary")
+    kept = write(copy, "out/report.xml", "<report/>")
+    shared = write(tmp_path, "shared/B2F2EDFE/Coverage.profdata", "someone else's profile")
+    (copy / "Core/DerivedData/Build/ProfileData").symlink_to(shared.parent.parent)
+
+    with pytest.raises(OutsideCopy):
+        clear(copy, ["out/report.xml", "Core/DerivedData"])
+
+    assert shared.read_text() == "someone else's profile"
+    assert kept.exists() and product.exists()
+
+
+def test_clear_refuses_a_path_a_link_leads_out_of_the_copy_and_deletes_nothing(tmp_path):
+    copy = tmp_path / "copy"
+    kept = write(copy, "out/report.xml", "<report/>")
+    shared = write(tmp_path, "shared/r.xml", "someone else's report")
+    (copy / "reports").symlink_to(shared.parent)
+
+    with pytest.raises(OutsideCopy):
+        clear(copy, ["out/report.xml", "reports/r.xml"])
+
+    assert shared.read_text() == "someone else's report"
+    assert kept.exists()
 
 
 def forgot(capsys, *args):

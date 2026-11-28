@@ -11,13 +11,29 @@ STAND_IN_SPEC = """\
 from kleks.model import Function, Reading, Site
 
 def read(data):
-    sites = []
+    groups = []
     start = 0
     for number, line in enumerate(data.split(b"\\n"), start=1):
-        function = Function(name=line.split(b" ")[0].decode(), start_line=number, end_line=number)
-        sites += [Site(start + at, start + at + 1, "+", "-", function) for at, byte in enumerate(line) if byte == ord("+")]
+        if line.startswith(b" ") and groups:
+            groups[-1].append((number, start, line))
+        elif line:
+            groups.append([(number, start, line)])
         start += len(line) + 1
-    return Reading(sites=sites, has_error=b"ERROR" in data)
+    sites = []
+    functions = []
+    for group in groups:
+        function = Function(name=group[0][2].split(b" ")[0].decode(), start_line=group[0][0], end_line=group[-1][0])
+        functions.append(function)
+        for _, start, line in group:
+            sites += [Site(start + at, start + at + 1, "+", "-", function) for at, byte in enumerate(line) if byte == ord("+")]
+    at = data.find(b"[")
+    while at >= 0:
+        end = data.index(b"]", at) + 1
+        line = data.count(b"\\n", 0, at) + 1
+        function = next(function for function in functions if function.start_line <= line <= function.end_line)
+        sites.append(Site(at, end, data[at:end].decode(), "[]", function))
+        at = data.find(b"[", end)
+    return Reading(sites=sites, has_error=b"ERROR" in data, functions=functions)
 
 from kleks.spec import LanguageSpec
 
@@ -39,8 +55,10 @@ def stand_in(tmp_path, monkeypatch):
     `checks` folders, it skips `skipped` folders, and a file named
     `Setup.si` is build configuration.
 
-    Each line of a file is a function named by its first word, and each `+`
-    in it is a site that becomes `-`. A file holding `ERROR` has parse errors.
+    Each line of a file that is not empty is a function named by its first
+    word, and each `+` in it is a site that becomes `-`; a line that starts
+    with a space continues the function above it. Text from `[` to the next
+    `]`, across lines too, is a site that becomes `[]`. A file holding `ERROR` has parse errors.
     """
 
     folder = tmp_path / "extra"
